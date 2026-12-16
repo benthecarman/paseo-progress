@@ -1,11 +1,13 @@
 import type { PluginHandlerContext, PluginSubscriptionContext } from "@getpaseo/plugin/server";
 import { createHash } from "node:crypto";
+import { readdir } from "node:fs/promises";
+import { basename } from "node:path";
 import { hasTicketsAndAllSettled, type Dashboard, workingAgentIds } from "../shared/dashboard.ts";
 import type { AttentionProgress, AttentionResult, DashboardResult, RunState, RunSummary } from "../shared/rpc.ts";
 import { type GivenAnswers, withAnswers } from "./answers.ts";
 import { appendProgress, outsideDirectoryAsync, readProgress } from "./progress-file.ts";
 import { findRootAsync, panelDashboardAtAsync } from "./paths.ts";
-import { historyFolder, inGitRepo, listFolders, saveRunCopy, setHistoryFolder } from "./store.ts";
+import { historyFolder, inGitRepo, listFolders, saveRunCopy, setHistoryFolder, stateRoot } from "./store.ts";
 import type { ProgressWatcher } from "./watcher.ts";
 
 const versions = new WeakMap<Dashboard, { key: string; version: string }>();
@@ -144,12 +146,16 @@ export async function handleSubscribeAttention(
   input: { workspaces: Array<{ workspaceId: string; workspaceDirectory: string }> },
   context: PluginSubscriptionContext<{ updates: Record<string, AttentionResult> }>,
   watcher: ProgressWatcher,
+  onConfigured?: (workspaceId: string, root: string) => void,
 ) {
+  const existingAtStart = await existingStateFolders();
   const entries = await Promise.all(
     input.workspaces.map(async (ws) => {
       const at = await panelDashboardAtAsync(ws);
       const storeDir = await outsideDirectoryAsync(at.root);
-      watcher.watchDirectory(storeDir);
+      if (!existingAtStart || existingAtStart.has(basename(storeDir))) {
+        watcher.watchDirectory(storeDir);
+      }
       return { workspaceId: ws.workspaceId, at, storeDir };
     }),
   );
@@ -174,20 +180,31 @@ export async function handleSubscribeAttention(
         pendingDirs.clear();
         const targets = batch.includes(null) ? entries : batch.flatMap((dir) => (dir ? (byDir.get(dir) ?? []) : []));
         const updates: Record<string, AttentionResult> = {};
-        for (const target of targets) {
-          if (context.signal.aborted) return;
-          try {
-            const { configured, dashboard } = await readProgress(target.at);
-            const result = attentionFromDashboard(configured, dashboard);
-            const serialized = JSON.stringify(result);
-            if (lastSerialized.get(target.workspaceId) !== serialized) {
-              lastSerialized.set(target.workspaceId, serialized);
-              updates[target.workspaceId] = result;
+        const existingDirs = await existingStateFolders();
+        await Promise.all(
+          targets.map(async (target) => {
+            if (context.signal.aborted) return;
+            try {
+              const result =
+                existingDirs && !existingDirs.has(basename(target.storeDir))
+                  ? { configured: false, questions: 0, stuck: 0, run: "closed" as const, agents: [] }
+                  : await readProgress(target.at).then(({ configured, dashboard }) => {
+                      if (configured) {
+                        watcher.watchDirectory(target.storeDir);
+                        onConfigured?.(target.workspaceId, target.at.root);
+                      }
+                      return attentionFromDashboard(configured, dashboard);
+                    });
+              const serialized = JSON.stringify(result);
+              if (lastSerialized.get(target.workspaceId) !== serialized) {
+                lastSerialized.set(target.workspaceId, serialized);
+                updates[target.workspaceId] = result;
+              }
+            } catch {
+              // Skip unreadable workspace; next refresh retries.
             }
-          } catch {
-            // Skip unreadable workspace; next refresh retries.
-          }
-        }
+          }),
+        );
         if (Object.keys(updates).length > 0 && !context.signal.aborted) {
           await context.push({ updates });
         }
@@ -215,56 +232,101 @@ export async function handleSubscribeAttention(
   };
 }
 
+async function existingStateFolders(): Promise<Set<string> | null> {
+  try {
+    return new Set(await readdir(stateRoot()));
+  } catch {
+    return null;
+  }
+}
+
 type ListedWorkspace = {
   id: string;
   name?: string | null;
   title?: string | null;
   workspaceDirectory?: string;
   projectRootPath?: string;
-  projectName?: string | null;
-  archivedAt?: string | null;
+  projectDisplayName?: string;
+  projectCustomName?: string | null;
+  archivingAt?: string | null;
 };
 
-async function collectAllRuns(paseo: PluginHandlerContext["paseo"], includeFinished: boolean): Promise<RunSummary[]> {
-  const listed = (await paseo.workspaces.list()) as unknown as ListedWorkspace[];
-  const runs: RunSummary[] = [];
-  for (const ws of listed) {
-    if (ws.archivedAt) continue;
-    const directory = ws.workspaceDirectory ?? ws.projectRootPath;
-    if (!directory) continue;
-    try {
-      const at = await panelDashboardAtAsync({ workspaceId: ws.id, workspaceDirectory: directory });
-      const { configured, dashboard } = await readProgress(at);
-      if (!configured || (!dashboard.run && dashboard.tickets.length === 0)) continue;
-      const state = runState(dashboard);
-      if (!includeFinished && state === "closed" && dashboard.questions.open.length === 0 && dashboard.stuck.length === 0) continue;
-      const summary = summarizeProgress(dashboard);
-      runs.push({
-        workspaceId: ws.id,
-        workspaceName: ws.title || ws.name || directory.split(/[\\/]/).pop() || ws.id,
-        workspaceDirectory: directory,
-        projectName: ws.projectName ?? undefined,
-        title: dashboard.run?.title ?? "Progress",
-        subtitle: dashboard.run?.subtitle,
-        run: state,
-        startedAt: dashboard.run?.startedAt,
-        updatedAt: dashboard.updatedAt,
-        finishedOutcome: dashboard.run?.finished?.outcome,
-        questions: dashboard.questions.open.length,
-        stuck: dashboard.stuck.length,
-        percent: summary?.percent ?? dashboard.progress.percent,
-        doneCount: summary?.doneCount ?? 0,
-        totalCount: summary?.totalCount ?? 0,
-        eta: summary?.eta,
-        detail: summary?.detail,
-        ticker: dashboard.ticker?.text,
-        metrics: summary?.metrics,
-        agents: workingAgentIds(dashboard.tickets),
-      });
-    } catch {
-      // Skip unreadable workspaces.
-    }
+type WorkspacePage = {
+  entries: ListedWorkspace[];
+  pageInfo?: { hasMore?: boolean; nextCursor?: string | null };
+};
+
+async function listActiveWorkspaces(paseo: PluginHandlerContext["paseo"]): Promise<ListedWorkspace[]> {
+  const first = (await paseo.workspaces.list({ page: { limit: 200 } })) as unknown as WorkspacePage | ListedWorkspace[];
+  if (Array.isArray(first)) return first.filter((ws) => !ws.archivingAt);
+  const entries = [...(first?.entries ?? [])];
+  let page: WorkspacePage = first;
+  let guard = 0;
+  while (page?.pageInfo?.hasMore && page.pageInfo.nextCursor && guard++ < 50) {
+    page = (await paseo.workspaces.list({ page: { cursor: page.pageInfo.nextCursor, limit: 200 } })) as unknown as WorkspacePage;
+    if (page?.entries?.length) entries.push(...page.entries);
+    else break;
   }
+  return entries.filter((ws) => !ws.archivingAt);
+}
+
+const inFlightAllRuns = new Map<boolean, Promise<RunSummary[]>>();
+
+function collectAllRunsCoalesced(paseo: PluginHandlerContext["paseo"], includeFinished: boolean): Promise<RunSummary[]> {
+  const existing = inFlightAllRuns.get(includeFinished);
+  if (existing) return existing;
+  const promise = collectAllRuns(paseo, includeFinished).finally(() => {
+    if (inFlightAllRuns.get(includeFinished) === promise) inFlightAllRuns.delete(includeFinished);
+  });
+  inFlightAllRuns.set(includeFinished, promise);
+  return promise;
+}
+
+async function collectAllRuns(paseo: PluginHandlerContext["paseo"], includeFinished: boolean): Promise<RunSummary[]> {
+  const [listed, existingDirs] = await Promise.all([listActiveWorkspaces(paseo), existingStateFolders()]);
+  const maybeRuns = await Promise.all(
+    listed.map(async (ws): Promise<RunSummary | null> => {
+      const directory = ws.workspaceDirectory ?? ws.projectRootPath;
+      if (!directory) return null;
+      try {
+        const at = await panelDashboardAtAsync({ workspaceId: ws.id, workspaceDirectory: directory });
+        if (existingDirs) {
+          const storeDir = await outsideDirectoryAsync(at.root);
+          if (!existingDirs.has(basename(storeDir))) return null;
+        }
+        const { configured, dashboard } = await readProgress(at);
+        if (!configured || (!dashboard.run && dashboard.tickets.length === 0)) return null;
+        const state = runState(dashboard);
+        if (!includeFinished && state === "closed" && dashboard.questions.open.length === 0 && dashboard.stuck.length === 0) return null;
+        const summary = summarizeProgress(dashboard);
+        return {
+          workspaceId: ws.id,
+          workspaceName: ws.title || ws.name || directory.split(/[\\/]/).pop() || ws.id,
+          workspaceDirectory: directory,
+          projectName: ws.projectCustomName || ws.projectDisplayName || undefined,
+          title: dashboard.run?.title ?? "Progress",
+          subtitle: dashboard.run?.subtitle,
+          run: state,
+          startedAt: dashboard.run?.startedAt,
+          updatedAt: dashboard.updatedAt,
+          finishedOutcome: dashboard.run?.finished?.outcome,
+          questions: dashboard.questions.open.length,
+          stuck: dashboard.stuck.length,
+          percent: summary?.percent ?? dashboard.progress.percent,
+          doneCount: summary?.doneCount ?? 0,
+          totalCount: summary?.totalCount ?? 0,
+          eta: summary?.eta,
+          detail: summary?.detail,
+          ticker: dashboard.ticker?.text,
+          metrics: summary?.metrics,
+          agents: workingAgentIds(dashboard.tickets),
+        };
+      } catch {
+        return null;
+      }
+    }),
+  );
+  const runs = maybeRuns.filter((run): run is RunSummary => run !== null);
   runs.sort((a, b) => {
     const aActive = a.run !== "closed" || a.questions > 0 || a.stuck > 0 ? 1 : 0;
     const bActive = b.run !== "closed" || b.questions > 0 || b.stuck > 0 ? 1 : 0;
@@ -277,7 +339,7 @@ async function collectAllRuns(paseo: PluginHandlerContext["paseo"], includeFinis
 }
 
 export async function handleGetAllRuns(input: { includeFinished?: boolean }, context: PluginHandlerContext): Promise<{ runs: RunSummary[] }> {
-  return { runs: await collectAllRuns(context.paseo, Boolean(input.includeFinished)) };
+  return { runs: await collectAllRunsCoalesced(context.paseo, Boolean(input.includeFinished)) };
 }
 
 export async function handleSubscribeAllRuns(
@@ -299,7 +361,7 @@ export async function handleSubscribeAllRuns(
     try {
       do {
         dirty = false;
-        const runs = await collectAllRuns(context.paseo, Boolean(input.includeFinished));
+        const runs = await collectAllRunsCoalesced(context.paseo, Boolean(input.includeFinished));
         if (context.signal.aborted) return;
         const serialized = JSON.stringify(runs);
         if (serialized !== lastSerialized) {

@@ -2,7 +2,7 @@
 // writes (`paseo-progress`), inbox writes, and in-process mutations push to
 // subscriptions immediately without per-workspace polling storms.
 import { watch, type FSWatcher } from "node:fs";
-import { mkdir } from "node:fs/promises";
+import { mkdir, readdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { onProgressFileChanged } from "./progress-file.ts";
@@ -49,6 +49,11 @@ export class ProgressWatcher {
         this.rootWatcher?.close();
         this.rootWatcher = null;
       });
+      const existing = await readdir(this.baseRoot, { withFileTypes: true }).catch(() => []);
+      if (this.stopped) return;
+      for (const entry of existing) {
+        if (entry.isDirectory()) this.watchDirectory(join(this.baseRoot, entry.name));
+      }
     } catch {
       // Root watch is best-effort; in-process notifications and periodic checks still run.
     }

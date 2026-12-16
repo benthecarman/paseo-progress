@@ -9,7 +9,7 @@ import { promisify } from "node:util";
 import type { AgentToolContext } from "@getpaseo/plugin/server";
 import { parseWorkspaceId } from "../shared/workspace.ts";
 import { runCli } from "./cli.ts";
-import { handleGetAttention, handleMutateDashboard } from "./dashboard.ts";
+import { handleGetAllRuns, handleGetAttention, handleMutateDashboard } from "./dashboard.ts";
 import { TicketFileWatcher } from "./file-watcher.ts";
 import { HttpIngestServer } from "./http-ingest.ts";
 import { InboxWatcher } from "./inbox.ts";
@@ -230,4 +230,48 @@ test("handleMutateDashboard and push notifications work for UI actions and lifec
   await new Promise((r) => setTimeout(r, 30));
   assert.ok(sent.some((n) => n.title === "Progress stuck" && n.body === "Waiting on mirror"));
   assert.ok(sent.some((n) => n.title === "Run finished" && n.body === "All green"));
+});
+
+test("handleGetAllRuns paginates paseo.workspaces.list results and finds active runs", async (t) => {
+  const w = await makeWorktree(t);
+  await w.call("progress_start", {
+    title: "DeepSeek v4.1 run",
+    tickets: [{ title: "Train", status: "working" }],
+  });
+  await w.call("progress_ticket_update", { id: "T01", progress: "42/100", metrics: { loss: 0.29 } });
+
+  const mockPaseo = {
+    workspaces: {
+      list: async (opts?: { page?: { cursor?: string; limit?: number } }) => {
+        if (!opts?.page?.cursor) {
+          return {
+            entries: [
+              { id: "ws_empty", name: "empty", projectDisplayName: "other", projectRootPath: "/nonexistent/empty" },
+            ],
+            pageInfo: { hasMore: true, nextCursor: "page-2" },
+          };
+        }
+        return {
+          entries: [
+            {
+              id: "ws_v2_test",
+              name: "creepy-mayfly",
+              projectDisplayName: "spellbreaker",
+              projectRootPath: w.directory,
+              workspaceDirectory: w.directory,
+            },
+          ],
+          pageInfo: { hasMore: false, nextCursor: null },
+        };
+      },
+    },
+  };
+
+  const { runs } = await handleGetAllRuns({ includeFinished: false }, { paseo: mockPaseo as never });
+  assert.equal(runs.length, 1);
+  assert.equal(runs[0].workspaceId, "ws_v2_test");
+  assert.equal(runs[0].projectName, "spellbreaker");
+  assert.equal(runs[0].title, "DeepSeek v4.1 run");
+  assert.equal(runs[0].percent, 42);
+  assert.equal(runs[0].metrics?.loss, 0.29);
 });

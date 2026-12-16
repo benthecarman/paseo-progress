@@ -41,7 +41,8 @@ export function AllRunsScreen({ theme, host, layout, navigation }: PluginScreenP
   const query = useQuery({
     queryKey,
     queryFn: () => fetchAll({ includeFinished }),
-    staleTime: 30_000,
+    staleTime: 10_000,
+    retry: 1,
   });
 
   useSubscription(subscribeAllRuns, { includeFinished }, (event) => {
@@ -91,6 +92,13 @@ export function AllRunsScreen({ theme, host, layout, navigation }: PluginScreenP
 
       {query.isPending ? (
         <ActivityIndicator color={colors.foregroundMuted} style={{ padding: 24 }} />
+      ) : query.error ? (
+        <View style={{ padding: 16, borderRadius: 8, ...raised(colors), borderColor: colors.statusDanger, gap: 6 }}>
+          <Text style={{ color: colors.statusDanger, fontSize: 13, fontWeight: "600" }}>Failed to load runs</Text>
+          <Text selectable style={{ color: colors.foregroundMuted, fontSize: 12 }}>
+            {query.error instanceof Error ? query.error.message : String(query.error)}
+          </Text>
+        </View>
       ) : runs.length === 0 ? (
         <View style={{ padding: 24, borderRadius: 8, ...raised(colors), alignItems: "center", gap: 6 }}>
           <Icon name="ListChecks" size={20} color={colors.foregroundMuted} />

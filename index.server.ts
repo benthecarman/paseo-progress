@@ -88,12 +88,15 @@ export default function contribute(server: PluginServerContext) {
 
   // Track active workspaces for ticket `watchFile` syncing whenever progress changes
   const knownWorkspaces = new Map<string, { root: string; workspaceId: string }>();
+  const trackWorkspaceRoot = (workspaceId: string, root: string) => {
+    const existing = knownWorkspaces.get(workspaceId);
+    if (existing && existing.root === root) return;
+    knownWorkspaces.set(workspaceId, { root, workspaceId });
+    void fileWatcher.syncWorkspace({ root, workspace: parseWorkspaceId(workspaceId) }).catch(() => {});
+  };
   const trackWorkspace = (workspaceId: string, workspaceDirectory: string) => {
     void findRootAsync(workspaceDirectory)
-      .then((root) => {
-        knownWorkspaces.set(workspaceId, { root, workspaceId });
-        return fileWatcher.syncWorkspace({ root, workspace: parseWorkspaceId(workspaceId) });
-      })
+      .then((root) => trackWorkspaceRoot(workspaceId, root))
       .catch(() => {});
   };
   const stopFileWatchSync = onProgressFileChanged((_dir, event) => {
@@ -116,10 +119,9 @@ export default function contribute(server: PluginServerContext) {
     return handleSubscribeDashboard(input, context, watcher, answers);
   });
   server.handle(getAttention, handleGetAttention);
-  server.handle(subscribeAttention, (input, context) => {
-    for (const ws of input.workspaces) trackWorkspace(ws.workspaceId, ws.workspaceDirectory);
-    return handleSubscribeAttention(input, context, watcher);
-  });
+  server.handle(subscribeAttention, (input, context) =>
+    handleSubscribeAttention(input, context, watcher, trackWorkspaceRoot),
+  );
   server.handle(getAllRuns, handleGetAllRuns);
   server.handle(subscribeAllRuns, (input, context) => handleSubscribeAllRuns(input, context, watcher));
   server.handle(mutateDashboard, handleMutateDashboard);
