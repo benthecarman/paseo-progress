@@ -54,88 +54,94 @@ function WorkspaceProgressChatFooter({ agentId, workspaceId, theme }: PluginChat
     } catch {}
   };
 
+  const hasPercent = percent !== undefined;
+  const hasCount = !hasPercent && Boolean(p && p.totalCount > 0);
+  const hasStat = hasPercent || hasCount;
+
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel="Open Progress panel"
-      onPress={openPanel}
-      style={({ pressed }) => ({
-        flexDirection: "row",
-        alignItems: "center",
-        gap: 8,
-        paddingHorizontal: 10,
-        paddingVertical: 6,
-        marginHorizontal: 12,
-        marginBottom: 6,
-        borderRadius: 6,
-        borderWidth: 1,
-        borderColor: report.stuck > 0 ? colors.statusDanger : colors.border,
-        backgroundColor: pressed ? colors.surface2 : colors.surface1,
-      })}
-    >
-      {report.stuck > 0 ? (
-        <Icon name="OctagonAlert" size={13} color={colors.statusDanger} />
-      ) : report.questions > 0 ? (
-        <Icon name="MessageCircleQuestion" size={13} color={colors.statusWarning} />
-      ) : agentStatus === "running" && report.run === "ticketsLeft" ? (
-        <Spinner color={colors.accent} size={13} />
-      ) : (
-        <Icon name="ListChecks" size={13} color={colors.accent} />
-      )}
+    <View style={{ paddingHorizontal: 8, marginTop: 14, marginBottom: 4 }}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Open Progress panel"
+        onPress={openPanel}
+        style={({ pressed }) => ({
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 10,
+          paddingHorizontal: 12,
+          paddingVertical: 9,
+          borderRadius: 8,
+          borderWidth: 1,
+          borderColor: report.stuck > 0 ? colors.statusDanger : colors.border,
+          backgroundColor: pressed ? colors.surface2 : colors.surface1,
+        })}
+      >
+        {report.stuck > 0 ? (
+          <Icon name="OctagonAlert" size={14} color={colors.statusDanger} />
+        ) : report.questions > 0 ? (
+          <Icon name="MessageCircleQuestion" size={14} color={colors.statusWarning} />
+        ) : agentStatus === "running" && report.run === "ticketsLeft" ? (
+          <Spinner color={colors.accent} size={14} />
+        ) : (
+          <Icon name="ListChecks" size={14} color={colors.accent} />
+        )}
 
-      {percent !== undefined ? (
-        <View style={{ width: 44, height: 5, borderRadius: 3, backgroundColor: colors.surface2, overflow: "hidden" }}>
-          <View style={{ width: `${Math.min(100, Math.max(0, percent))}%`, height: "100%", backgroundColor: colors.accent }} />
-        </View>
-      ) : null}
+        {hasPercent ? (
+          <View style={{ width: 56, height: 5, borderRadius: 3, backgroundColor: colors.surface2, overflow: "hidden" }}>
+            <View style={{ width: `${Math.min(100, Math.max(0, percent))}%`, height: "100%", backgroundColor: colors.accent }} />
+          </View>
+        ) : null}
 
-      {percent !== undefined ? (
-        <Text style={{ color: colors.foreground, fontSize: 12, fontWeight: "600", fontVariant: ["tabular-nums"] }}>
-          {formatClientPercent(locale, percent)}
-        </Text>
-      ) : p && p.totalCount > 0 ? (
-        <Text style={{ color: colors.foreground, fontSize: 12, fontWeight: "600", fontVariant: ["tabular-nums"] }}>
-          {p.doneCount}/{p.totalCount}
-        </Text>
-      ) : null}
-
-      {eta ? (
-        <Text style={{ color: eta.past ? colors.statusWarning : colors.foregroundMuted, fontSize: 11, fontVariant: ["tabular-nums"] }}>
-          {eta.left}
-        </Text>
-      ) : null}
-
-      <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: 12 }}>
-        {headline}
-      </Text>
-
-      {metrics.map(([key, val]) => (
-        <View
-          key={key}
-          style={{
-            paddingHorizontal: 5,
-            paddingVertical: 1,
-            borderRadius: 4,
-            backgroundColor: colors.surface2,
-          }}
-        >
-          <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: 11, fontVariant: ["tabular-nums"] }}>
-            {key}={String(val)}
+        {hasPercent ? (
+          <Text style={{ color: colors.foreground, fontSize: 12, fontWeight: "600", fontVariant: ["tabular-nums"] }}>
+            {formatClientPercent(locale, percent)}
           </Text>
-        </View>
-      ))}
+        ) : hasCount && p ? (
+          <Text style={{ color: colors.foreground, fontSize: 12, fontWeight: "600", fontVariant: ["tabular-nums"] }}>
+            {p.doneCount}/{p.totalCount}
+          </Text>
+        ) : null}
 
-      {report.questions > 0 ? (
-        <View style={{ paddingHorizontal: 5, paddingVertical: 1, borderRadius: 4, backgroundColor: colors.surface2 }}>
-          <Text style={{ color: colors.statusWarning, fontSize: 11, fontWeight: "600" }}>{report.questions}Q</Text>
-        </View>
-      ) : null}
+        {eta ? (
+          <Text style={{ color: eta.past ? colors.statusWarning : colors.foregroundMuted, fontSize: 12, fontVariant: ["tabular-nums"] }}>
+            {hasStat ? `· ${eta.left}` : eta.left}
+          </Text>
+        ) : null}
 
-      {report.stuck > 0 ? (
-        <View style={{ paddingHorizontal: 5, paddingVertical: 1, borderRadius: 4, backgroundColor: colors.surface2 }}>
-          <Text style={{ color: colors.statusDanger, fontSize: 11, fontWeight: "600" }}>{report.stuck} stuck</Text>
-        </View>
-      ) : null}
-    </Pressable>
+        <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: 12 }}>
+          {hasStat || eta ? `· ${headline}` : headline}
+        </Text>
+
+        {metrics.map(([key, val]) => (
+          <View
+            key={key}
+            style={{
+              paddingHorizontal: 6,
+              paddingVertical: 2,
+              borderRadius: 4,
+              backgroundColor: colors.surface2,
+            }}
+          >
+            <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: 11, fontVariant: ["tabular-nums"] }}>
+              {key}={String(val)}
+            </Text>
+          </View>
+        ))}
+
+        {report.questions > 0 ? (
+          <View style={{ paddingHorizontal: 6, paddingVertical: 2, borderRadius: 4, backgroundColor: colors.surface2 }}>
+            <Text style={{ color: colors.statusWarning, fontSize: 11, fontWeight: "600" }}>{report.questions}Q</Text>
+          </View>
+        ) : null}
+
+        {report.stuck > 0 ? (
+          <View style={{ paddingHorizontal: 6, paddingVertical: 2, borderRadius: 4, backgroundColor: colors.surface2 }}>
+            <Text style={{ color: colors.statusDanger, fontSize: 11, fontWeight: "600" }}>{report.stuck} stuck</Text>
+          </View>
+        ) : null}
+
+        <Icon name="ChevronRight" size={13} color={colors.foregroundMuted} />
+      </Pressable>
+    </View>
   );
 }
