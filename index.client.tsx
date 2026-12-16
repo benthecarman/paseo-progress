@@ -2,6 +2,7 @@ import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { Platform } from "react-native";
 import { ALL_RUNS_SCREEN_ID, AllRunsScreen, AllRunsSidebarItem } from "./client/all-runs-screen";
 import { ProgressChatFooter } from "./client/chat-footer";
+import { ProgressComposerPill } from "./client/composer-pill";
 import { ProgressPanel } from "./client/panel";
 import { contributePills, progressPanel } from "./client/pills";
 import { QuestionSettings } from "./client/settings";
@@ -15,7 +16,19 @@ import { ChatRowView } from "./client/chat-row-view";
 const SETTINGS_ID = "settings";
 
 export default function contribute(client: PluginClientContext) {
-  const stopPills = contributePills(client);
+  const hasComposerPillItem = typeof client.addComposerPillItem === "function";
+  const stopPills = contributePills(client, { registerPills: !hasComposerPillItem });
+  const stopComposerPill = hasComposerPillItem
+    ? client.addComposerPillItem({
+        id: "progress-pill",
+        title: "Progress",
+        Component: (props) => (
+          <ProgressLanguageProvider>
+            <ProgressComposerPill {...props} />
+          </ProgressLanguageProvider>
+        ),
+      })
+    : () => {};
   const panel = progressPanel();
   const stopPanel = client.addWorkspacePanel({
     id: panel.id,
@@ -147,6 +160,7 @@ export default function contribute(client: PluginClientContext) {
     void stopRunsScreen();
     void stopPanel();
     void stopCommand();
+    void stopComposerPill();
     stopPills();
   };
 }

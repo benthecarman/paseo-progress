@@ -31,9 +31,9 @@ test("display preferences and question behavior have separate documents and defa
   assert.equal(displaySettings.id, "display");
   assert.equal(displaySettings.scope, "host");
   assert.equal(questionSettings.id, "questions");
-  assert.deepEqual(plain(displaySettings.schema.parse({})), { language: "system", showChatFooter: true, showWorkspaceBadge: true });
-  assert.deepEqual(plain(displaySettings.schema.parse({ language: "es" })), { language: "es", showChatFooter: true, showWorkspaceBadge: true });
-  assert.deepEqual(plain(displaySettings.schema.parse({ language: "ko" })), { language: "ko", showChatFooter: true, showWorkspaceBadge: true });
+  assert.deepEqual(plain(displaySettings.schema.parse({})), { language: "system", showChatFooter: false, showWorkspaceBadge: true });
+  assert.deepEqual(plain(displaySettings.schema.parse({ language: "es" })), { language: "es", showChatFooter: false, showWorkspaceBadge: true });
+  assert.deepEqual(plain(displaySettings.schema.parse({ language: "ko" })), { language: "ko", showChatFooter: false, showWorkspaceBadge: true });
   assert.deepEqual(plain(questionSettings.schema.parse({})), { mode: "work-around" });
   assert.equal(displaySettings.schema.safeParse({ language: "fr" }).success, false);
   assert.deepEqual(plain(questionSettings.schema.parse({ mode: "stop", language: "zh-CN" })), { mode: "stop" });

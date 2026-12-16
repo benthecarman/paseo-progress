@@ -63,7 +63,8 @@ function watchForeground(onChange: (foreground: boolean) => void): () => void {
 // The other pills open the panel. Paseo can't open a panel without switching
 // to its workspace, so the pill is a way in rather than opening the panel on
 // its own.
-export function contributePills(client: PluginClientContext) {
+export function contributePills(client: PluginClientContext, options?: { registerPills?: boolean }) {
+  const registerPills = options?.registerPills ?? true;
   const workspaces = new Map<string, string>();
   // The last report per workspace; pillFor turns it into what the pill shows.
   const reports = new Map<string, AttentionResult>();
@@ -160,7 +161,7 @@ export function contributePills(client: PluginClientContext) {
   }
 
   const publish = () => {
-    if (stopped) return;
+    if (stopped || !registerPills) return;
     const seen = new Set<string>();
     for (const agent of agents) {
       const workspaceId = agent.workspaceId;

@@ -19,7 +19,7 @@ export function ProgressChatFooter(props: PluginChatFooterItemProps) {
 
 function WorkspaceProgressChatFooter({ agentId, workspaceId, theme }: PluginChatFooterItemProps & { workspaceId: string }) {
   const settings = useSettings(displaySettings);
-  const showFooter = settings.status === "ready" ? settings.values.showChatFooter : true;
+  const showFooter = settings.status === "ready" ? settings.values.showChatFooter : false;
   const agentStatus = useAgent(agentId, (agent) => agent.status);
   const layout = useWorkspaceLayout(workspaceId);
   const { locale } = useProgressLanguage();

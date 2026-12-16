@@ -30,7 +30,7 @@ export const displaySettings = defineSettings({
   version: 1,
   schema: z.object({
     language: z.enum(LANGUAGE_PREFERENCES).default("system"),
-    showChatFooter: z.boolean().default(true),
+    showChatFooter: z.boolean().default(false),
     showWorkspaceBadge: z.boolean().default(true),
   }),
 });
