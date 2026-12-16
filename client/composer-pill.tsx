@@ -8,7 +8,7 @@ import {
 } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import React, { useCallback, useEffect, useState, useSyncExternalStore } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Platform, Pressable, Text, View, type ViewStyle } from "react-native";
 import { getAttentionReport, subscribeAttentionStore } from "./attention-store";
 import { formatClientEta, formatClientPercent } from "./i18n";
 import { ProgressLanguageProvider, useProgressLanguage } from "./language";
@@ -76,18 +76,22 @@ export function ProgressComposerPill({ workspaceId, agentId, theme, layout, open
       onPress={handlePress}
       onHoverIn={() => setHovered(true)}
       onHoverOut={() => setHovered(false)}
-      style={({ pressed }) => ({
-        flexDirection: "row",
-        alignItems: "center",
-        gap: 8,
-        minHeight: 32,
-        paddingHorizontal: 12,
-        paddingVertical: 4,
-        borderRadius: 16,
-        borderWidth: 1,
-        borderColor: report.stuck > 0 ? colors.statusDanger : report.questions > 0 ? colors.statusWarning : colors.border,
-        backgroundColor: pressed || hovered ? colors.surface2 : colors.surface1,
-      })}
+      style={({ pressed }) =>
+        ({
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 8,
+          minHeight: 32,
+          paddingHorizontal: 12,
+          paddingVertical: 4,
+          borderRadius: 16,
+          borderWidth: 1,
+          borderColor: report.stuck > 0 ? colors.statusDanger : report.questions > 0 ? colors.statusWarning : colors.border,
+          backgroundColor: pressed || hovered ? colors.surface2 : colors.surface1,
+          // Place to the right of Paseo's built-in diff stat pill on web/desktop.
+          ...(Platform.OS === "web" ? { order: 10 } : {}),
+        }) as ViewStyle
+      }
     >
       {report.stuck > 0 ? (
         <Icon name="OctagonAlert" size={14} color={colors.statusDanger} />
