@@ -69,7 +69,6 @@ export function skillNotice(status: SkillStatus, m: ProgressMessages = messagesF
     case "outdated":
       return { text: m.skillOutdated(folders("outdated").join(m.listSeparator), skipped), action: m.updateSkill };
     case "foreign":
-      return { text: m.skillForeign };
     case "current":
       return null;
   }

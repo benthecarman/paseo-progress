@@ -70,6 +70,8 @@ process.env.HOME = HOME;
 test.after(() => rm(HOME, { recursive: true, force: true }));
 // Scripts these tests run read the folder's dashboard, not the workspace of the agent running the tests.
 delete process.env.PASEO_WORKSPACE_ID;
+delete process.env.PASEO_PROGRESS_WORKSPACE_ID;
+delete process.env.PASEO_PROGRESS_AGENT_ID;
 const git = async (cwd: string, ...args: string[]) =>
   (await promisify(execFile)("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd })).stdout;
 
