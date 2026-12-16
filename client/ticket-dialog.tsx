@@ -1,8 +1,10 @@
-import { type PluginWorkspacePanelProps, useAgent } from "@getpaseo/plugin/client";
+import { type PluginWorkspacePanelProps, useAgent, useRpc } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import React, { useState } from "react";
-import { Text, View } from "react-native";
+import { Pressable, Text, View } from "react-native";
 import { anyAgentRunning, type Dashboard, type Liveness, type Ticket, ticketLiveness } from "../shared/dashboard";
+import type { TicketStatus } from "../shared/events";
+import { mutateDashboard } from "../shared/rpc";
 import { useRunningAgentIds } from "./agents-running";
 import { formatClientMinutes, formatClientTimeOfDay, formatClientWorkDone, timelineLabel } from "./i18n";
 import { type Link, ticketStory, type TimelineStep } from "../shared/ticket-story";
@@ -13,9 +15,10 @@ import { QuestionState } from "./questions";
 import { PressableRow } from "./row";
 import { StillDot, WorkingIcon } from "./spinner";
 import { StatusBadge } from "./status-badge";
+import { raised } from "./surfaces";
 import { type TabEntry, TabStrip } from "./tabs";
 import { TimeBar } from "./time-bar";
-import { ReportedProgressPanel } from "./reported-progress";
+import { MetricsChips, ReportedProgressPanel } from "./reported-progress";
 import { WriteUp } from "./write-up";
 import { useProgressLanguage } from "./language";
 
@@ -84,6 +87,8 @@ export function TicketStoryView({
   onOpenAgent?(agentId: string): void;
 }) {
   const { messages: m, locale } = useProgressLanguage();
+  const mutate = useRpc(mutateDashboard);
+  const [updatingStatus, setUpdatingStatus] = useState(false);
   const liveness = ticketLiveness(workspace, anyAgentRunning(ticket.agentIds, useRunningAgentIds()));
   const story = ticketStory(
     ticket,
@@ -94,7 +99,7 @@ export function TicketStoryView({
     },
     now,
   );
-  const over = story.workedMin - ticket.estimateMin >= 1;
+  const over = ticket.estimateMin > 0 && story.workedMin - ticket.estimateMin >= 1;
   const byTime = [...story.questions, ...story.activity].some((item) => item.link === "by-time");
   const source = ticketSourceAttachment(ticket);
   // The ticker is run-wide: it's about this ticket when this ticket's agent set
@@ -246,16 +251,29 @@ export function TicketStoryView({
           <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: 13, lineHeight: 18 }}>
             {detail}
           </Text>
-          <Text
-            accessibilityLabel={m.workedEstimate(formatClientMinutes(locale, story.workedMin), formatClientMinutes(locale, ticket.estimateMin))}
-            style={{ color: over ? colors.statusDanger : colors.foregroundMuted, fontSize: 12, lineHeight: 18, fontVariant: ["tabular-nums"] }}
-          >
-            {formatClientWorkDone(locale, story.workedMin, ticket.estimateMin)}
-          </Text>
+          {ticket.estimateMin > 0 ? (
+            <Text
+              accessibilityLabel={m.workedEstimate(formatClientMinutes(locale, story.workedMin), formatClientMinutes(locale, ticket.estimateMin))}
+              style={{ color: over ? colors.statusDanger : colors.foregroundMuted, fontSize: 12, lineHeight: 18, fontVariant: ["tabular-nums"] }}
+            >
+              {formatClientWorkDone(locale, story.workedMin, ticket.estimateMin)}
+            </Text>
+          ) : null}
         </View>
         {/* A job's own progress says more than time against the estimate, so it takes the bar's place. */}
         {ticket.progress ? <ReportedProgressPanel colors={colors} progress={ticket.progress} now={now} /> : null}
-        {ticket.progress?.percent === undefined ? <TimeBar colors={colors} workedMin={story.workedMin} estimateMin={ticket.estimateMin} /> : null}
+        {ticket.progress?.percent === undefined && ticket.estimateMin > 0 ? (
+          <TimeBar colors={colors} workedMin={story.workedMin} estimateMin={ticket.estimateMin} />
+        ) : null}
+        <MetricsChips colors={colors} metrics={ticket.metrics} />
+        {ticket.watchFile ? (
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+            <Icon name="FileSearch" size={12} color={colors.foregroundMuted} />
+            <Text selectable numberOfLines={1} style={{ flex: 1, color: colors.foregroundMuted, fontSize: 12 }}>
+              Watching {ticket.watchFile}
+            </Text>
+          </View>
+        ) : null}
         {ticker ? (
           <Text accessibilityLiveRegion="polite" style={{ color: colors.foregroundMuted, fontSize: 13, lineHeight: 19 }}>
             {ticker}
@@ -263,6 +281,42 @@ export function TicketStoryView({
         ) : null}
         {ticket.note ? <Text style={{ color: colors.foreground, fontSize: 13, lineHeight: 19 }}>{ticket.note}</Text> : null}
         {ticket.agentId ? <AgentRow colors={colors} agentId={ticket.agentId} onOpen={onOpenAgent} /> : null}
+        {!dashboard.run?.finished ? (
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 2 }}>
+            {(
+              [
+                ...(ticket.status !== "done" ? [{ status: "done" as TicketStatus, label: "Mark done" }] : []),
+                ...(ticket.status !== "skipped" ? [{ status: "skipped" as TicketStatus, label: "Skip" }] : []),
+                ...(ticket.status !== "working" ? [{ status: "working" as TicketStatus, label: "Mark working" }] : []),
+              ] as const
+            ).map((btn) => (
+              <Pressable
+                key={btn.status}
+                accessibilityRole="button"
+                disabled={updatingStatus}
+                onPress={() => {
+                  setUpdatingStatus(true);
+                  void mutate({
+                    action: "set_ticket_status",
+                    workspaceId: context.workspaceId,
+                    workspaceDirectory: context.workspaceDirectory,
+                    ticketId: ticket.id,
+                    status: btn.status,
+                  }).finally(() => setUpdatingStatus(false));
+                }}
+                style={({ pressed }) => ({
+                  paddingHorizontal: 8,
+                  paddingVertical: 4,
+                  borderRadius: 5,
+                  ...raised(colors),
+                  backgroundColor: pressed ? colors.surface2 : colors.surface1,
+                })}
+              >
+                <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>{btn.label}</Text>
+              </Pressable>
+            ))}
+          </View>
+        ) : null}
       </View>
 
       <View style={{ gap: 12 }}>

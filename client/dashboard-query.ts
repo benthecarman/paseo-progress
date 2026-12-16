@@ -1,7 +1,7 @@
-import { useRpc } from "@getpaseo/plugin/client";
+import { useRpc, useSubscription } from "@getpaseo/plugin/client";
 import type { RpcOutput } from "@getpaseo/plugin";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type DashboardResult, getDashboard } from "../shared/rpc";
+import { type DashboardResult, getDashboard, subscribeDashboard } from "../shared/rpc";
 
 type FetchDashboard = (input: { workspaceId: string; workspaceDirectory: string; since?: string }) => Promise<RpcOutput<typeof getDashboard>>;
 
@@ -16,6 +16,7 @@ export function dashboardQueryOptions(
   directory: string | null,
   previous?: () => DashboardResult | undefined,
   onScreen = true,
+  poll = true,
 ) {
   return {
     queryKey: ["progress", "dashboard", hostId, workspaceId, directory],
@@ -25,21 +26,34 @@ export function dashboardQueryOptions(
       return "unchanged" in result && last ? last : (result as DashboardResult);
     },
     enabled: Boolean(directory) && onScreen,
-    staleTime: POLL_MS,
-    refetchInterval: POLL_MS,
+    staleTime: poll ? POLL_MS : Infinity,
+    refetchInterval: poll ? POLL_MS : (false as const),
   };
 }
 
 export function useDashboard(hostId: string, workspaceId: string, directory: string | null, onScreen = true) {
   const fetchDashboard = useRpc(getDashboard);
   const queryClient = useQueryClient();
+  const queryKey = ["progress", "dashboard", hostId, workspaceId, directory] as const;
+
+  const subState = useSubscription(
+    subscribeDashboard,
+    { workspaceId, workspaceDirectory: onScreen && directory ? directory : "" },
+    (data) => {
+      if (!directory || !onScreen) return;
+      queryClient.setQueryData(queryKey, data);
+    },
+  );
+
+  const pollFallback = subState.status === "error";
   const options = dashboardQueryOptions(
     fetchDashboard,
     hostId,
     workspaceId,
     directory,
-    () => queryClient.getQueryData<DashboardResult>(options.queryKey),
+    () => queryClient.getQueryData<DashboardResult>(queryKey),
     onScreen,
+    pollFallback,
   );
   return useQuery(options);
 }

@@ -49,12 +49,20 @@ export function dashboardText(dashboard: Dashboard, nowMs: number): string {
   for (const ticket of dashboard.tickets) {
     const stage = ticket.status === "working" && ticket.stage ? `, ${ticket.stage} stage` : "";
     const status = ticket.waitingFor ? `Waiting for ${ticket.waitingFor.id}` : STATUS[ticket.status];
-    lines.push(`  ${ticket.id}  ${status}${stage}  ${formatMinutes(ticket.estimateMin)}  ${ticket.title}`);
+    const est = ticket.estimateMin > 0 ? `  ${formatMinutes(ticket.estimateMin)}` : "";
+    lines.push(`  ${ticket.id}  ${status}${stage}${est}  ${ticket.title}`);
     if (ticket.progress) {
       const { percent, eta, detail, at } = ticket.progress;
       const parts = [percent !== undefined ? `${percent}% done` : "", eta ? `ETA ${formatEta(eta, nowMs)}` : "", detail ?? ""].filter(Boolean);
       lines.push(`      Progress: ${parts.join(", ")}, reported ${formatAgo(at, nowMs)}`);
     }
+    if (ticket.metrics && Object.keys(ticket.metrics).length) {
+      const pairs = Object.entries(ticket.metrics)
+        .map(([k, v]) => `${k}=${v}`)
+        .join(", ");
+      lines.push(`      Metrics: ${pairs}`);
+    }
+    if (ticket.watchFile) lines.push(`      Watching: ${ticket.watchFile}`);
     if (ticket.source) lines.push(`      Source: ${ticket.source.path ?? ticket.source.url}${ticket.source.label ? ` (${ticket.source.label})` : ""}`);
   }
   if (dashboard.questions.open.length) {

@@ -171,7 +171,6 @@ export function canPreview(attachment: Attachment, where: { browser: boolean }):
   if (!attachment.path) return false;
   if (isFolder(attachment)) return true;
   const kind = previewKind(attachment.path);
-  if (kind === "html") return false;
   if (kind === "video" || kind === "pdf" || (kind === "image" && extension(attachment.path) === ".svg")) return where.browser;
   return kind !== null;
 }

@@ -1,12 +1,19 @@
 import { type PluginSurfaceProps, useRpc, useSettings } from "@getpaseo/plugin/client";
-import { Icon, Modal } from "@getpaseo/plugin/client/ui";
-import { SettingsAction, SettingsCard, SettingsRow, SettingsSelect } from "@getpaseo/plugin/client/ui";
+import { Icon, Modal, SettingsAction, SettingsCard, SettingsInput, SettingsRow, SettingsSelect, SettingsSwitch } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import React, { type ReactNode, useState } from "react";
 import { Text, View } from "react-native";
 import { DEFAULT_QUESTION_MODE, QUESTION_MODES } from "../shared/question-modes";
-import { readSkill } from "../shared/rpc";
-import { answerSettings, questionSettings, LANGUAGE_PREFERENCES, type LanguagePreference, WHEN_WORKING } from "../shared/settings";
+import { getHttpIngestStatus, readSkill } from "../shared/rpc";
+import {
+  answerSettings,
+  httpIngestSettings,
+  LANGUAGE_PREFERENCES,
+  notificationSettings,
+  questionSettings,
+  type LanguagePreference,
+  WHEN_WORKING,
+} from "../shared/settings";
 import { parseBlocks, withoutTitle } from "../shared/blocks";
 import { errorText } from "./errors";
 import { useProgressLanguage } from "./language";
@@ -19,6 +26,8 @@ export function QuestionSettings({ theme, host }: PluginSurfaceProps) {
       <QuestionModeSettings theme={theme} />
       <AnswerSettings theme={theme} />
       <DisplaySettings theme={theme} />
+      <NotificationSettingsSection theme={theme} />
+      <HttpIngestSettingsSection theme={theme} hostId={host.id} />
       <SkillSettings colors={theme.colors} hostId={host.id} />
       <ToolsSettings colors={theme.colors} hostId={host.id} />
     </>
@@ -95,6 +104,158 @@ function DisplaySettings({ theme }: Pick<PluginSurfaceProps, "theme">) {
             error={settings.saveError}
             onValueChange={(language) => void settings.save({ ...settings.values, language }, settings.revision)}
           />
+          <SettingsSwitch
+            label="Chat footer progress bar"
+            hint="Show a compact live progress bar, ETA, and metrics strip at the bottom of active agent chats"
+            value={settings.values.showChatFooter}
+            disabled={settings.saving}
+            onValueChange={(showChatFooter) => void settings.save({ ...settings.values, showChatFooter }, settings.revision)}
+          />
+          <SettingsSwitch
+            label="Sidebar workspace badges"
+            hint="Show live %, open question, and stuck badges on workspace rows"
+            value={settings.values.showWorkspaceBadge}
+            disabled={settings.saving}
+            onValueChange={(showWorkspaceBadge) => void settings.save({ ...settings.values, showWorkspaceBadge }, settings.revision)}
+          />
+        </SettingsCard>
+      )}
+    </Section>
+  );
+}
+
+function NotificationSettingsSection({ theme }: Pick<PluginSurfaceProps, "theme">) {
+  const { messages: m } = useProgressLanguage();
+  const settings = useSettings(notificationSettings);
+  const muted = { color: theme.colors.foregroundMuted, fontSize: 13, lineHeight: 19 };
+  return (
+    <Section colors={theme.colors} icon="Bell" title="Notifications">
+      {settings.status === "loading" ? (
+        <Text style={muted}>{m.loadingSettings}</Text>
+      ) : settings.status !== "ready" ? (
+        <SettingsRecovery colors={theme.colors} settings={settings} />
+      ) : (
+        <SettingsCard>
+          <SettingsSwitch
+            label="Run finished"
+            hint="Notify when a run closes with a finished outcome"
+            value={settings.values.onFinish}
+            disabled={settings.saving}
+            onValueChange={(onFinish) => void settings.save({ ...settings.values, onFinish }, settings.revision)}
+          />
+          <SettingsSwitch
+            label="Flagged stuck"
+            hint="Notify when a blocker is flagged on a run"
+            value={settings.values.onStuck}
+            disabled={settings.saving}
+            onValueChange={(onStuck) => void settings.save({ ...settings.values, onStuck }, settings.revision)}
+          />
+          <SettingsSwitch
+            label="Big questions"
+            hint="Notify when an agent asks a big question"
+            value={settings.values.onBigQuestion}
+            disabled={settings.saving}
+            onValueChange={(onBigQuestion) => void settings.save({ ...settings.values, onBigQuestion }, settings.revision)}
+          />
+          <SettingsSwitch
+            label="All questions"
+            hint="Notify for every question, not just big ones"
+            value={settings.values.onAnyQuestion}
+            disabled={settings.saving}
+            onValueChange={(onAnyQuestion) => void settings.save({ ...settings.values, onAnyQuestion }, settings.revision)}
+          />
+        </SettingsCard>
+      )}
+    </Section>
+  );
+}
+
+function HttpIngestSettingsSection({ theme, hostId }: Pick<PluginSurfaceProps, "theme"> & { hostId: string }) {
+  const { messages: m } = useProgressLanguage();
+  const settings = useSettings(httpIngestSettings);
+  const fetchStatus = useRpc(getHttpIngestStatus);
+  const status = useQuery({ queryKey: ["progress", "http-ingest", hostId], queryFn: () => fetchStatus({}), refetchInterval: 10_000 });
+  const [draftBind, setDraftBind] = useState<string | null>(null);
+  const [draftPort, setDraftPort] = useState<string | null>(null);
+  const [draftBaseUrl, setDraftBaseUrl] = useState<string | null>(null);
+  const muted = { color: theme.colors.foregroundMuted, fontSize: 13, lineHeight: 19 };
+  const ready = settings.status === "ready";
+  const dirty = ready && (draftBind !== null || draftPort !== null || draftBaseUrl !== null);
+
+  const saveDrafts = () => {
+    if (!ready) return;
+    const nextBind = (draftBind ?? settings.values.bind).trim() || "127.0.0.1";
+    const parsedPort = Number((draftPort ?? String(settings.values.port)).trim());
+    const nextPort = Number.isInteger(parsedPort) && parsedPort >= 0 && parsedPort <= 65535 ? parsedPort : settings.values.port;
+    const nextPublicBaseUrl = (draftBaseUrl ?? settings.values.publicBaseUrl).trim();
+    void settings
+      .save({ ...settings.values, bind: nextBind, port: nextPort, publicBaseUrl: nextPublicBaseUrl }, settings.revision)
+      .then((ok) => {
+        if (ok) {
+          setDraftBind(null);
+          setDraftPort(null);
+          setDraftBaseUrl(null);
+          void status.refetch();
+        }
+      });
+  };
+
+  return (
+    <Section colors={theme.colors} icon="Radio" title="Script & Remote HTTP Push">
+      {settings.status === "loading" ? (
+        <Text style={muted}>{m.loadingSettings}</Text>
+      ) : settings.status !== "ready" ? (
+        <SettingsRecovery colors={theme.colors} settings={settings} />
+      ) : (
+        <SettingsCard>
+          <SettingsSwitch
+            label="Enable HTTP push endpoint"
+            hint="Injects PASEO_PROGRESS_URL and PASEO_PROGRESS_TOKEN into agents and terminals so remote jobs (Modal, Sparks, SSH) can POST JSON updates"
+            value={settings.values.enabled}
+            disabled={settings.saving}
+            onValueChange={(enabled) => void settings.save({ ...settings.values, enabled }, settings.revision).then(() => status.refetch())}
+          />
+          <SettingsRow
+            label="Endpoint status"
+            hint={status.data?.error ? status.data.error : status.data?.baseUrl ? `${status.data.baseUrl}/progress` : "Not listening"}
+          >
+            <Text style={{ color: status.data?.running ? theme.colors.statusSuccess : theme.colors.foregroundMuted, fontSize: 13 }}>
+              {status.data?.running ? "Listening" : "Stopped"}
+            </Text>
+          </SettingsRow>
+          <SettingsInput
+            label="Bind address"
+            hint="Use 127.0.0.1 for local-only, or 0.0.0.0 / your Tailscale IP for remote workers"
+            initialValue={settings.values.bind}
+            placeholder="127.0.0.1"
+            disabled={settings.saving}
+            onChangeText={setDraftBind}
+          />
+          <SettingsInput
+            label="Port"
+            hint="TCP port for the push endpoint (default 6789)"
+            initialValue={String(settings.values.port)}
+            placeholder="6789"
+            disabled={settings.saving}
+            onChangeText={setDraftPort}
+          />
+          <SettingsInput
+            label="Public base URL (optional)"
+            hint="URL remote jobs use to reach this host, e.g. http://ben-ai-server.tail56f8c.ts.net:6789"
+            initialValue={settings.values.publicBaseUrl}
+            placeholder="http://ben-ai-server.tail56f8c.ts.net:6789"
+            disabled={settings.saving}
+            onChangeText={setDraftBaseUrl}
+          />
+          {dirty ? (
+            <SettingsAction
+              label="Apply endpoint settings"
+              hint="Restarts the local HTTP push listener with the new address/port"
+              actionLabel={settings.saving ? "Saving…" : "Save"}
+              disabled={settings.saving}
+              onPress={saveDrafts}
+            />
+          ) : null}
         </SettingsCard>
       )}
     </Section>

@@ -2,10 +2,38 @@ import type { PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
 import React from "react";
 import { Text, View } from "react-native";
 import type { TicketProgress } from "../shared/dashboard";
+import type { TicketMetrics } from "../shared/events";
 import { formatClientAgo, formatClientEta, formatClientPercent } from "./i18n";
 import { useProgressLanguage } from "./language";
 
 type Colors = PluginWorkspacePanelProps["theme"]["colors"];
+
+// Key-value metric chips for training/eval runs (loss, refusal %, gpu, cost).
+export function MetricsChips({ colors, metrics, max }: { colors: Colors; metrics?: TicketMetrics; max?: number }) {
+  if (!metrics) return null;
+  const entries = Object.entries(metrics);
+  if (!entries.length) return null;
+  const shown = max ? entries.slice(0, max) : entries;
+  return (
+    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4, marginTop: 2 }}>
+      {shown.map(([key, value]) => (
+        <View
+          key={key}
+          style={{
+            paddingHorizontal: 6,
+            paddingVertical: 1.5,
+            borderRadius: 4,
+            backgroundColor: colors.surface2,
+          }}
+        >
+          <Text style={{ color: colors.foregroundMuted, fontSize: 11, lineHeight: 15, fontVariant: ["tabular-nums"] }}>
+            <Text style={{ color: colors.foreground, fontWeight: "500" }}>{key}</Text>={String(value)}
+          </Text>
+        </View>
+      ))}
+    </View>
+  );
+}
 
 // How far a job on the ticket says it is, filling the bar.
 export function ReportedBar({ colors, percent, height }: { colors: Colors; percent: number; height: number }) {

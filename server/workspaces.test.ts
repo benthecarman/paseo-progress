@@ -194,6 +194,7 @@ test("the tools and the command agree on a workspace's dashboard", async (t) => 
   const started = await tool.execute(tool.input.parse({ title: "From the tool" }), {
     agent,
     paseo: {} as AgentToolContext["paseo"],
+    notifications: { send: async () => ({ status: "sent", notificationId: "n1", suppressed: false }) } as unknown as AgentToolContext["notifications"],
     signal: new AbortController().signal,
   });
   assert.equal(started.isError, false, started.text);

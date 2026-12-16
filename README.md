@@ -194,6 +194,13 @@ The progress file, `progress.jsonl`, holds one JSON event per line, each with a 
 
 ## Changelog
 
+### 2.0.0
+
+- [New] **Script-fed progress without agent tool calls.** Wrap commands with `paseo-progress run --ticket T01 --complete -- <cmd>` or pipe stdout through `paseo-progress pipe --ticket T01` to auto-parse `tqdm`, percentages, `step X/Y`, ETAs, inline `key=value` metrics, and `PASEO_PROGRESS {...}` JSON lines. Scripts can also append zero-dependency JSON lines to `$PASEO_PROGRESS_INBOX`, write to a ticket's watched `watchFile`, or POST JSON over HTTP from remote workers (Modal sandboxes, DGX Sparks) using `$PASEO_PROGRESS_URL` and `$PASEO_PROGRESS_TOKEN`.
+- [New] **Live chat footer, sidebar badges, and All Runs screen.** Active runs now show a compact progress bar, ETA, and metric chips right in the chat footer and composer pill, a badge on workspace rows, and a host-wide **Progress Runs** screen across all workspaces.
+- [New] **Structured metrics, inline HTML/table previews, push notifications, and quick actions.** Tickets accept key-value `metrics`, HTML deliverables render inline in `HtmlFrame`, CSV/JSON/JSONL deliverables offer a Table/Raw toggle, push notifications fire on run finish/stuck/big questions, and you can finish settled runs, clear stuck flags, or change ticket statuses directly from the panel.
+- [Improved] **Push subscriptions and faster host RPCs.** Replaced per-workspace polling bursts with a single `progress.attention.subscribe` stream and `fs.watch`, switched the panel to `progress.dashboard.subscribe`, cached plugin directory and root resolution, and made `estimateMinutes` optional with status aliases and batch `tickets` on `progress_start`.
+
 ### 1.22.5
 
 - [Fixed] **Fewer reads when nothing is on screen.** The desktop and web apps keep your last 10 workspaces open in the background, and each hidden Progress panel kept reading its dashboard every 3 seconds. A hidden panel now stops until you show it again. The pills above the message box also stop checking while the Paseo window is minimized or in a background tab, and check every workspace as soon as you come back. With many workspaces, this cuts the requests Progress sends to the daemon. Thanks to @122yjs for the report (#176).

@@ -1,10 +1,13 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { Platform } from "react-native";
+import { ALL_RUNS_SCREEN_ID, AllRunsScreen, AllRunsSidebarItem } from "./client/all-runs-screen";
+import { ProgressChatFooter } from "./client/chat-footer";
 import { ProgressPanel } from "./client/panel";
 import { contributePills, progressPanel } from "./client/pills";
 import { QuestionSettings } from "./client/settings";
 import { ProgressLanguageProvider } from "./client/language";
 import { PdfPanel } from "./client/pdf";
+import { ProgressWorkspaceBadge } from "./client/workspace-badge";
 import { showsPdfs } from "./shared/attachments";
 import { CHAT_ROW_KIND, CHAT_ROW_VERSION, chatRowSchema, transformChatRow } from "./client/chat-row";
 import { ChatRowView } from "./client/chat-row-view";
@@ -31,10 +34,71 @@ export default function contribute(client: PluginClientContext) {
     icon: "ListChecks",
     keywords: ["dashboard", "tickets", "status", "questions"],
     context: "workspace",
-    onSelect({ openPanel }) {
-      openPanel(panel.id, { location: panel.location });
+    onSelect({ workspaceLayout, openPanel }) {
+      if (workspaceLayout) {
+        workspaceLayout.open({ panelId: panel.id }, { placement: { type: "explorer" } });
+      } else {
+        openPanel(panel.id, { location: panel.location });
+      }
     },
   });
+
+  const stopRunsScreen = client.addScreen({
+    id: ALL_RUNS_SCREEN_ID,
+    title: "Progress Runs",
+    Component: (props) => (
+      <ProgressLanguageProvider>
+        <AllRunsScreen {...props} />
+      </ProgressLanguageProvider>
+    ),
+  });
+
+  const stopSidebarItem = client.addSidebarHeaderItem({
+    id: "progress-runs",
+    title: "Progress Runs",
+    Component: (props) => (
+      <ProgressLanguageProvider>
+        <AllRunsSidebarItem {...props} />
+      </ProgressLanguageProvider>
+    ),
+  });
+
+  const stopRunsCommand = client.addCommandCenterItem({
+    id: "open-all-progress-runs",
+    title: "All Progress Runs",
+    icon: "ListChecks",
+    keywords: ["progress", "runs", "dashboard", "active", "eta"],
+    context: "global",
+    onSelect({ openScreen }) {
+      openScreen({ screenId: ALL_RUNS_SCREEN_ID });
+    },
+  });
+
+  const stopChatFooter =
+    typeof client.addChatFooterItem === "function"
+      ? client.addChatFooterItem({
+          id: "progress-chat-footer",
+          Component: (props) => (
+            <ProgressLanguageProvider>
+              <ProgressChatFooter {...props} />
+            </ProgressLanguageProvider>
+          ),
+        })
+      : () => {};
+
+  const stopWorkspaceBadge =
+    typeof client.addWorkspaceRowBadgeItem === "function"
+      ? client.addWorkspaceRowBadgeItem({
+          id: "progress-workspace-badge",
+          title: "Progress",
+          icon: "ListChecks",
+          Component: (props) => (
+            <ProgressLanguageProvider>
+              <ProgressWorkspaceBadge {...props} />
+            </ProgressLanguageProvider>
+          ),
+        })
+      : () => {};
 
   const stopPdf = showsPdfs(Platform.OS)
     ? client.addFilePanel({
@@ -76,6 +140,11 @@ export default function contribute(client: PluginClientContext) {
     void stopRenderer();
     void stopPdf();
     void stopSettings();
+    void stopWorkspaceBadge();
+    void stopChatFooter();
+    void stopRunsCommand();
+    void stopSidebarItem();
+    void stopRunsScreen();
     void stopPanel();
     void stopCommand();
     stopPills();

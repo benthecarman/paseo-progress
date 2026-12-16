@@ -1,8 +1,15 @@
-import type { PluginButtonContentProps, PluginButtonIconProps, PluginButtonRegistration, PluginClientContext } from "@getpaseo/plugin/client";
+import type {
+  PluginButtonContentProps,
+  PluginButtonIconProps,
+  PluginButtonRegistration,
+  PluginClientContext,
+  PluginSubscriptionHandle,
+} from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import React, { useEffect, useSyncExternalStore } from "react";
 import { AppState, Platform } from "react-native";
-import { type AttentionResult, getAttention } from "../shared/rpc";
+import { type AttentionResult, getAttention, subscribeAttention } from "../shared/rpc";
+import { applyAttentionUpdates, clearAttentionStore, setAttentionReport } from "./attention-store";
 import { isIdle, type Pill, pillFor, runsElsewhere } from "./pill-state";
 import { observeDirectory, type PaseoAgentUpdate, type PaseoWorkspaceUpdate } from "./directory";
 import { isPanelShowing, onPanelVisibility } from "./panel-visibility";
@@ -82,6 +89,10 @@ export function contributePills(client: PluginClientContext) {
   let stopped = false;
   let foreground = true;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let etaTickTimer: ReturnType<typeof setInterval> | undefined;
+  let subHandle: PluginSubscriptionHandle | null = null;
+  let subKey = "";
+  let usePollingFallback = typeof client.subscribe !== "function";
 
   // The rule doesn't count <LocalizedPillIcon />, which closes over this scope, as a use of it.
   // oxlint-disable-next-line unicorn/consistent-function-scoping
@@ -126,6 +137,12 @@ export function contributePills(client: PluginClientContext) {
 
   const panel = progressPanel();
   const openPanel = (workspaceId: string) => {
+    if (typeof client.workspaceLayout === "function") {
+      try {
+        client.workspaceLayout(workspaceId).open({ panelId: panel.id }, { placement: { type: "explorer" } });
+        return;
+      } catch {}
+    }
     client.openPanel(panel.id, { workspaceId, location: panel.location });
   };
 
@@ -184,6 +201,7 @@ export function contributePills(client: PluginClientContext) {
   const setReport = (workspaceId: string, next: AttentionResult | undefined) => {
     if (next) reports.set(workspaceId, next);
     else reports.delete(workspaceId);
+    setAttentionReport(workspaceId, next);
     redrawIcons();
   };
   const setRunning = (workspace: Workspace) => {
@@ -202,7 +220,61 @@ export function contributePills(client: PluginClientContext) {
     redrawIcons();
   };
 
-  // Only workspaces with an agent can show a pill, so only those are read.
+  const watchedList = () => {
+    const ids = new Set<string>();
+    for (const agent of agents) {
+      if (agent.workspaceId && workspaces.has(agent.workspaceId)) ids.add(agent.workspaceId);
+    }
+    for (const id of workspaces.keys()) ids.add(id);
+    return [...ids]
+      .sort()
+      .map((workspaceId) => ({ workspaceId, workspaceDirectory: workspaces.get(workspaceId)! }))
+      .filter((entry) => Boolean(entry.workspaceDirectory));
+  };
+
+  // Single push subscription for all workspaces; tears down while backgrounded.
+  const syncSubscription = () => {
+    if (stopped || usePollingFallback) return;
+    if (!foreground) {
+      subHandle?.();
+      subHandle = null;
+      subKey = "";
+      return;
+    }
+    const list = watchedList();
+    const key = list.map((w) => `${w.workspaceId}:${w.workspaceDirectory}`).join("|");
+    if (key === subKey) return;
+    subKey = key;
+    subHandle?.();
+    subHandle = null;
+    if (list.length === 0) return;
+    subHandle = client.subscribe(
+      subscribeAttention,
+      { workspaces: list },
+      (event) => {
+        if (stopped) return;
+        for (const [workspaceId, result] of Object.entries(event.updates)) {
+          reports.set(workspaceId, result);
+        }
+        applyAttentionUpdates(event.updates);
+        redrawIcons();
+        publish();
+      },
+      {
+        onClosed: (closed) => {
+          if (stopped) return;
+          if (closed.error) {
+            usePollingFallback = true;
+            subHandle = null;
+            subKey = "";
+            if (!timer) timer = setTimeout(sync, PILL_POLL_MS);
+          }
+        },
+      },
+    );
+  };
+
+  // Only used when `client.subscribe` is absent (older hosts or unit test mocks).
   const refresh = async (workspaceId: string) => {
     const directory = workspaces.get(workspaceId);
     if (stopped || !foreground || !directory || pending.has(workspaceId)) return;
@@ -228,13 +300,12 @@ export function contributePills(client: PluginClientContext) {
     idleWait.set(workspaceId, wait - 1);
     return false;
   };
-  // An agent update can mean a new run; check soon, but not on every update.
   const nudge = (workspaceId: string) => {
+    if (!usePollingFallback) return;
     if (Date.now() - (checkedAt.get(workspaceId) ?? 0) >= PILL_POLL_MS) void refresh(workspaceId);
   };
-  // The next poll doesn't wait on this one: a slow worktree can't hold up every pill.
-  // `pending` already stops a second check of the same worktree overlapping.
   const sync = () => {
+    if (!usePollingFallback || stopped) return;
     for (const workspaceId of [...watched()].filter(due)) void refresh(workspaceId);
     if (!stopped) timer = setTimeout(sync, PILL_POLL_MS);
   };
@@ -257,9 +328,10 @@ export function contributePills(client: PluginClientContext) {
       for (const [id, directory] of next) {
         if (workspaces.get(id) !== directory) {
           workspaces.set(id, directory);
-          if (hasAgent.has(id)) void refresh(id);
+          if (usePollingFallback && hasAgent.has(id)) void refresh(id);
         }
       }
+      syncSubscription();
       publish();
     },
     update: (update: PaseoWorkspaceUpdate) => {
@@ -269,9 +341,10 @@ export function contributePills(client: PluginClientContext) {
         const directory = directoryOf(update.workspace as Workspace);
         if (workspaces.get(update.workspace.id) !== directory) {
           workspaces.set(update.workspace.id, directory);
-          if (agents.some((agent) => agent.workspaceId === update.workspace.id)) void refresh(update.workspace.id);
+          if (usePollingFallback && agents.some((agent) => agent.workspaceId === update.workspace.id)) void refresh(update.workspace.id);
         }
       }
+      syncSubscription();
       publish();
     },
   });
@@ -281,7 +354,10 @@ export function contributePills(client: PluginClientContext) {
     snapshot: (entries) => {
       agents = entries.map(({ agent }) => agent);
       setRunningAgents();
-      for (const id of watched()) if (!reports.has(id)) void refresh(id);
+      if (usePollingFallback) {
+        for (const id of watched()) if (!reports.has(id)) void refresh(id);
+      }
+      syncSubscription();
       publish();
     },
     update: (update: PaseoAgentUpdate) => {
@@ -292,6 +368,7 @@ export function contributePills(client: PluginClientContext) {
         if (update.agent.workspaceId && workspaces.has(update.agent.workspaceId)) nudge(update.agent.workspaceId);
       }
       setRunningAgents();
+      syncSubscription();
       publish();
     },
   });
@@ -299,24 +376,30 @@ export function contributePills(client: PluginClientContext) {
     redrawIcons();
     publish();
   });
-  // No one sees a pill while the app is in the background, so nothing is read
-  // then. Coming back checks every worktree at once.
   const stopForeground = watchForeground((next) => {
     const returning = next && !foreground;
     foreground = next;
-    if (returning) for (const workspaceId of watched()) void refresh(workspaceId);
+    syncSubscription();
+    if (returning && usePollingFallback) for (const workspaceId of watched()) void refresh(workspaceId);
   });
-  timer = setTimeout(sync, PILL_POLL_MS);
+  if (usePollingFallback) timer = setTimeout(sync, PILL_POLL_MS);
+  etaTickTimer = setInterval(() => {
+    if (!stopped && foreground) publish();
+  }, 30_000);
 
   return () => {
     stopped = true;
+    subHandle?.();
+    subHandle = null;
     stopWorkspaces();
     stopAgents();
     stopVisibility();
     stopForeground();
     if (timer) clearTimeout(timer);
+    if (etaTickTimer) clearInterval(etaTickTimer);
     for (const { pill } of pills.values()) pill.remove();
     pills.clear();
     listeners.clear();
+    clearAttentionStore();
   };
 }

@@ -22,10 +22,11 @@ The tools and the command take the same values and print the same answers. The s
 Run `show` and continue an open run for this job. A Finished run is closed, so `start` a new one, then add every ticket in order:
 
 - Title each `"Ticket 01: <title>"`. The dashboard shortens titles to that prefix.
-- Give each an `--estimate`, plus `--waits-for` when it can't start before another and `--source` when a spec file or issue describes it.
+- `progress_start` accepts an optional `tickets` array so you can create the run and all tickets in one call.
+- `--estimate` (`estimateMinutes`) is optional. Pass `--waits-for` when a ticket can't start before another, `--source` for a spec/issue link, and `--watch-file` when a script writes a JSON status file.
 - For a job without tickets, add its steps and pass `--item-label Step` to `start`.
 
-Done when `show` lists every ticket with an estimate.
+Done when `show` lists every ticket.
 
 ## 2. Work
 
@@ -39,7 +40,12 @@ Move each ticket through `--status working --stage Build`, then the stages `Revi
   - To copy text, select a hidden textarea and call `document.execCommand("copy")`. `navigator.clipboard` throws an error.
   - Check that each script parses before you add the page. One syntax error stops that whole script, and the page can open blank.
 - A ticket past its estimate with no update turns stuck. Keep its stage current, or raise its `--estimate`.
-- For a long job that reports how far it is, like a training run or a big import, put that on its ticket while it runs: `ticket update T07 --progress 73 --eta 16m --detail "Step 26000/36400"`. `--progress` takes a percent or a count like `26000/36400`, and `--eta` the time left like `1h 20m`, a clock time like `16:10`, or an ISO time. Report as often as every minute, from a loop or the job's own log; repeated reports don't clutter the dashboard. They go away when the ticket is done. Don't repeat the percent or time left in `ticker set`: the ticket already shows them, so the user would see them twice.
+- For long-running scripts, training, or evals, let the script feed progress directly instead of making repeated tool calls:
+  - **Wrap or pipe stdout/stderr:** `paseo-progress run --ticket T01 --complete -- python train.py` or `cmd 2>&1 | paseo-progress pipe --ticket T01`. Automatically parses `tqdm` bars, `step X/Y`, percentages, ETAs, inline `key=value` metrics (`loss=...`, `lr=...`), and `PASEO_PROGRESS {"progress":"3/10","eta":"5m","detail":"...","metrics":{"gpu":"4x B300"}}` JSON lines. With `--complete`, `run` marks the ticket `done` on exit 0 or `blocked` on failure.
+  - **Zero-dependency JSONL inbox:** Append JSON lines directly to `$PASEO_PROGRESS_INBOX` (`echo '{"ticket":"T01","progress":"42/100","metrics":{"loss":0.31}}' >> "$PASEO_PROGRESS_INBOX"`).
+  - **Watched status file:** Set `watchFile` on the ticket (`ticket update T01 --watch-file runs/job/status.json`); Paseo watches it and updates the ticket automatically whenever the script rewrites it.
+  - **Remote HTTP push (Modal sandboxes, DGX Sparks, SSH):** Forward `$PASEO_PROGRESS_URL` and `$PASEO_PROGRESS_TOKEN` into the remote job and `POST` JSON with `Authorization: Bearer $PASEO_PROGRESS_TOKEN`.
+  - Use `metrics` (`--metric loss=0.31 --metric gpu="4x B300"`) for structured key-value metrics; final metrics stay visible on the ticket even after it finishes.
 - A ticket another session adds is part of the plan. Work it in order.
 - `--status blocked` and `stuck set` are for things outside the run, like a service that's down or missing access.
 - Put this in a subagent's prompt, with the ticket id filled in. While you wait on it, its updates are the dashboard's only sign the work is moving:

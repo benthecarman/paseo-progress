@@ -1,22 +1,20 @@
-import type { PluginHandlerContext } from "@getpaseo/plugin/server";
+import type { PluginHandlerContext, PluginSubscriptionContext } from "@getpaseo/plugin/server";
 import { createHash } from "node:crypto";
 import { hasTicketsAndAllSettled, type Dashboard, workingAgentIds } from "../shared/dashboard.ts";
-import type { AttentionResult, DashboardResult, RunState } from "../shared/rpc.ts";
+import type { AttentionProgress, AttentionResult, DashboardResult, RunState, RunSummary } from "../shared/rpc.ts";
 import { type GivenAnswers, withAnswers } from "./answers.ts";
-import { readProgress } from "./progress-file.ts";
-import { findRoot, panelDashboardAt } from "./paths.ts";
-import { historyFolder, inGitRepo, listFolders, setHistoryFolder } from "./store.ts";
+import { appendProgress, outsideDirectoryAsync, readProgress } from "./progress-file.ts";
+import { findRootAsync, panelDashboardAtAsync } from "./paths.ts";
+import { historyFolder, inGitRepo, listFolders, saveRunCopy, setHistoryFolder } from "./store.ts";
+import type { ProgressWatcher } from "./watcher.ts";
 
 const versions = new WeakMap<Dashboard, { key: string; version: string }>();
 
-// The panel polls with the version it already has; when nothing it shows has
-// changed, the reply is just "unchanged" instead of the whole dashboard again.
-export async function handleGetDashboard(
-  input: { workspaceId: string; workspaceDirectory: string; since?: string },
-  _context: PluginHandlerContext,
+async function buildDashboardResult(
+  input: { workspaceId: string; workspaceDirectory: string },
   answers?: GivenAnswers,
-): Promise<DashboardResult | { unchanged: true; version: string }> {
-  const at = panelDashboardAt(input);
+): Promise<DashboardResult> {
+  const at = await panelDashboardAtAsync(input);
   const { file, ...result } = await readProgress(at);
   const savedTo = await historyFolder(at.root);
   const inRepo = await inGitRepo(at.root);
@@ -33,19 +31,323 @@ export async function handleGetDashboard(
     versions.set(result.dashboard, cached);
   }
   const { version } = cached;
-  return input.since === version ? { unchanged: true, version } : { ...result, dashboard: answered.dashboard, file, savedTo, inRepo, root: at.root, version };
+  return { ...result, dashboard: answered.dashboard, file, savedTo, inRepo, root: at.root, version };
 }
 
-// Just what a message-box pill needs, so polling every workspace stays small.
-export async function handleGetAttention(input: { workspaceId: string; workspaceDirectory: string }, _context: PluginHandlerContext): Promise<AttentionResult> {
-  const { configured, dashboard } = await readProgress(panelDashboardAt(input));
+// The panel can still poll with `since` for compatibility; subscriptions push directly.
+export async function handleGetDashboard(
+  input: { workspaceId: string; workspaceDirectory: string; since?: string },
+  _context: PluginHandlerContext,
+  answers?: GivenAnswers,
+): Promise<DashboardResult | { unchanged: true; version: string }> {
+  const full = await buildDashboardResult(input, answers);
+  return input.since === full.version ? { unchanged: true, version: full.version } : full;
+}
+
+function summarizeProgress(dashboard: Dashboard): AttentionProgress | undefined {
+  if (!dashboard.run && dashboard.tickets.length === 0 && !dashboard.ticker) return undefined;
+  const counted = dashboard.tickets.filter((ticket) => ticket.status !== "skipped");
+  const doneCount = counted.filter((ticket) => ticket.status === "done").length;
+  const active =
+    dashboard.tickets.find((ticket) => ticket.status === "working" && ticket.progress) ??
+    dashboard.tickets.find((ticket) => ticket.status === "working") ??
+    dashboard.tickets.find((ticket) => ticket.progress);
+  const percent = active?.progress?.percent ?? (counted.length > 0 ? dashboard.progress.percent : undefined);
+  return {
+    ...(percent !== undefined ? { percent } : {}),
+    ...(active?.progress?.eta ? { eta: active.progress.eta } : {}),
+    ...(active?.progress?.detail ? { detail: active.progress.detail } : {}),
+    ...(active ? { ticketId: active.id, ticketTitle: active.title } : {}),
+    ...(dashboard.ticker ? { ticker: dashboard.ticker.text } : {}),
+    ...(active?.metrics ? { metrics: active.metrics } : {}),
+    doneCount,
+    totalCount: counted.length,
+  };
+}
+
+export function attentionFromDashboard(configured: boolean, dashboard: Dashboard): AttentionResult {
+  const progress = summarizeProgress(dashboard);
   return {
     configured,
     questions: dashboard.questions.open.length,
     stuck: dashboard.stuck.length,
     run: runState(dashboard),
     agents: workingAgentIds(dashboard.tickets),
+    ...(dashboard.run?.title ? { title: dashboard.run.title } : {}),
+    ...(dashboard.updatedAt ? { updatedAt: dashboard.updatedAt } : {}),
+    ...(progress ? { progress } : {}),
   };
+}
+
+// Just what a message-box pill / chat footer / badge needs.
+export async function handleGetAttention(input: { workspaceId: string; workspaceDirectory: string }, _context: PluginHandlerContext): Promise<AttentionResult> {
+  const { configured, dashboard } = await readProgress(await panelDashboardAtAsync(input));
+  return attentionFromDashboard(configured, dashboard);
+}
+
+// Push-based dashboard subscription: emits immediately, on file/store changes, and every
+// 30s as a safety net for time-based stale/overdue transitions.
+const STALE_CHECK_MS = 30_000;
+
+export async function handleSubscribeDashboard(
+  input: { workspaceId: string; workspaceDirectory: string },
+  context: PluginSubscriptionContext<DashboardResult>,
+  watcher: ProgressWatcher,
+  answers?: GivenAnswers,
+) {
+  const at = await panelDashboardAtAsync(input);
+  const storeDir = await outsideDirectoryAsync(at.root);
+  watcher.watchDirectory(storeDir);
+  let lastVersion: string | null = null;
+  let running = false;
+  let dirty = false;
+
+  const emit = async () => {
+    if (context.signal.aborted) return;
+    if (running) {
+      dirty = true;
+      return;
+    }
+    running = true;
+    try {
+      do {
+        dirty = false;
+        const result = await buildDashboardResult(input, answers);
+        if (context.signal.aborted) return;
+        if (result.version !== lastVersion) {
+          lastVersion = result.version;
+          await context.push(result);
+        }
+      } while (dirty && !context.signal.aborted);
+    } catch {
+      // Transient read error; next change or timer retries.
+    } finally {
+      running = false;
+    }
+  };
+
+  const unsub = watcher.subscribe((changedDir) => {
+    if (changedDir === null || changedDir === storeDir) void emit();
+  });
+  const timer = setInterval(() => void emit(), STALE_CHECK_MS);
+  await emit();
+
+  return () => {
+    unsub();
+    clearInterval(timer);
+  };
+}
+
+// Single batched push subscription for all watched workspaces on a host, replacing
+// dozens of parallel `progress.attention` RPC polls.
+export async function handleSubscribeAttention(
+  input: { workspaces: Array<{ workspaceId: string; workspaceDirectory: string }> },
+  context: PluginSubscriptionContext<{ updates: Record<string, AttentionResult> }>,
+  watcher: ProgressWatcher,
+) {
+  const entries = await Promise.all(
+    input.workspaces.map(async (ws) => {
+      const at = await panelDashboardAtAsync(ws);
+      const storeDir = await outsideDirectoryAsync(at.root);
+      watcher.watchDirectory(storeDir);
+      return { workspaceId: ws.workspaceId, at, storeDir };
+    }),
+  );
+
+  const byDir = new Map<string, typeof entries>();
+  for (const entry of entries) {
+    const list = byDir.get(entry.storeDir) ?? [];
+    list.push(entry);
+    byDir.set(entry.storeDir, list);
+  }
+
+  const lastSerialized = new Map<string, string>();
+  const pendingDirs = new Set<string | null>();
+  let flushing = false;
+
+  const flush = async () => {
+    if (flushing || context.signal.aborted) return;
+    flushing = true;
+    try {
+      while (pendingDirs.size > 0 && !context.signal.aborted) {
+        const batch = [...pendingDirs];
+        pendingDirs.clear();
+        const targets = batch.includes(null) ? entries : batch.flatMap((dir) => (dir ? (byDir.get(dir) ?? []) : []));
+        const updates: Record<string, AttentionResult> = {};
+        for (const target of targets) {
+          if (context.signal.aborted) return;
+          try {
+            const { configured, dashboard } = await readProgress(target.at);
+            const result = attentionFromDashboard(configured, dashboard);
+            const serialized = JSON.stringify(result);
+            if (lastSerialized.get(target.workspaceId) !== serialized) {
+              lastSerialized.set(target.workspaceId, serialized);
+              updates[target.workspaceId] = result;
+            }
+          } catch {
+            // Skip unreadable workspace; next refresh retries.
+          }
+        }
+        if (Object.keys(updates).length > 0 && !context.signal.aborted) {
+          await context.push({ updates });
+        }
+      }
+    } finally {
+      flushing = false;
+    }
+  };
+
+  const enqueue = (dir: string | null) => {
+    if (context.signal.aborted) return;
+    if (dir !== null && !byDir.has(dir)) return;
+    pendingDirs.add(dir);
+    void flush();
+  };
+
+  const unsub = watcher.subscribe((dir) => enqueue(dir));
+  const timer = setInterval(() => enqueue(null), STALE_CHECK_MS);
+  pendingDirs.add(null);
+  await flush();
+
+  return () => {
+    unsub();
+    clearInterval(timer);
+  };
+}
+
+type ListedWorkspace = {
+  id: string;
+  name?: string | null;
+  title?: string | null;
+  workspaceDirectory?: string;
+  projectRootPath?: string;
+  projectName?: string | null;
+  archivedAt?: string | null;
+};
+
+async function collectAllRuns(paseo: PluginHandlerContext["paseo"], includeFinished: boolean): Promise<RunSummary[]> {
+  const listed = (await paseo.workspaces.list()) as unknown as ListedWorkspace[];
+  const runs: RunSummary[] = [];
+  for (const ws of listed) {
+    if (ws.archivedAt) continue;
+    const directory = ws.workspaceDirectory ?? ws.projectRootPath;
+    if (!directory) continue;
+    try {
+      const at = await panelDashboardAtAsync({ workspaceId: ws.id, workspaceDirectory: directory });
+      const { configured, dashboard } = await readProgress(at);
+      if (!configured || (!dashboard.run && dashboard.tickets.length === 0)) continue;
+      const state = runState(dashboard);
+      if (!includeFinished && state === "closed" && dashboard.questions.open.length === 0 && dashboard.stuck.length === 0) continue;
+      const summary = summarizeProgress(dashboard);
+      runs.push({
+        workspaceId: ws.id,
+        workspaceName: ws.title || ws.name || directory.split(/[\\/]/).pop() || ws.id,
+        workspaceDirectory: directory,
+        projectName: ws.projectName ?? undefined,
+        title: dashboard.run?.title ?? "Progress",
+        subtitle: dashboard.run?.subtitle,
+        run: state,
+        startedAt: dashboard.run?.startedAt,
+        updatedAt: dashboard.updatedAt,
+        finishedOutcome: dashboard.run?.finished?.outcome,
+        questions: dashboard.questions.open.length,
+        stuck: dashboard.stuck.length,
+        percent: summary?.percent ?? dashboard.progress.percent,
+        doneCount: summary?.doneCount ?? 0,
+        totalCount: summary?.totalCount ?? 0,
+        eta: summary?.eta,
+        detail: summary?.detail,
+        ticker: dashboard.ticker?.text,
+        metrics: summary?.metrics,
+        agents: workingAgentIds(dashboard.tickets),
+      });
+    } catch {
+      // Skip unreadable workspaces.
+    }
+  }
+  runs.sort((a, b) => {
+    const aActive = a.run !== "closed" || a.questions > 0 || a.stuck > 0 ? 1 : 0;
+    const bActive = b.run !== "closed" || b.questions > 0 || b.stuck > 0 ? 1 : 0;
+    if (aActive !== bActive) return bActive - aActive;
+    if ((a.stuck > 0) !== (b.stuck > 0)) return b.stuck - a.stuck;
+    if ((a.questions > 0) !== (b.questions > 0)) return b.questions - a.questions;
+    return Date.parse(b.updatedAt ?? b.startedAt ?? "0") - Date.parse(a.updatedAt ?? a.startedAt ?? "0");
+  });
+  return runs;
+}
+
+export async function handleGetAllRuns(input: { includeFinished?: boolean }, context: PluginHandlerContext): Promise<{ runs: RunSummary[] }> {
+  return { runs: await collectAllRuns(context.paseo, Boolean(input.includeFinished)) };
+}
+
+export async function handleSubscribeAllRuns(
+  input: { includeFinished?: boolean },
+  context: PluginSubscriptionContext<{ runs: RunSummary[] }>,
+  watcher: ProgressWatcher,
+) {
+  let lastSerialized = "";
+  let running = false;
+  let dirty = false;
+
+  const emit = async () => {
+    if (context.signal.aborted) return;
+    if (running) {
+      dirty = true;
+      return;
+    }
+    running = true;
+    try {
+      do {
+        dirty = false;
+        const runs = await collectAllRuns(context.paseo, Boolean(input.includeFinished));
+        if (context.signal.aborted) return;
+        const serialized = JSON.stringify(runs);
+        if (serialized !== lastSerialized) {
+          lastSerialized = serialized;
+          await context.push({ runs });
+        }
+      } while (dirty && !context.signal.aborted);
+    } catch {
+      // Retry on next change or timer.
+    } finally {
+      running = false;
+    }
+  };
+
+  const unsub = watcher.subscribe(() => void emit());
+  const timer = setInterval(() => void emit(), STALE_CHECK_MS);
+  await emit();
+
+  return () => {
+    unsub();
+    clearInterval(timer);
+  };
+}
+
+// Direct UI mutations (finish run, clear stuck flag, mark ticket done/skipped/etc.)
+export async function handleMutateDashboard(
+  input:
+    | { action: "finish"; workspaceId: string; workspaceDirectory: string; outcome: string }
+    | { action: "clear_stuck"; workspaceId: string; workspaceDirectory: string; stuckId: string }
+    | { action: "set_ticket_status"; workspaceId: string; workspaceDirectory: string; ticketId: string; status: "not_started" | "working" | "blocked" | "done" | "skipped" },
+  _context: PluginHandlerContext,
+): Promise<{ ok: boolean }> {
+  const at = await panelDashboardAtAsync(input);
+  await appendProgress(
+    at,
+    () => new Date(),
+    () => {
+      if (input.action === "finish") {
+        return { event: { type: "run.finish", outcome: input.outcome }, result: undefined };
+      }
+      if (input.action === "clear_stuck") {
+        return { event: { type: "stuck.clear", id: input.stuckId }, result: undefined };
+      }
+      return { event: { type: "ticket.update", id: input.ticketId, status: input.status }, result: undefined };
+    },
+    (run) => saveRunCopy(at.root, run),
+  );
+  return { ok: true };
 }
 
 function runState(dashboard: Dashboard): RunState {
@@ -54,7 +356,7 @@ function runState(dashboard: Dashboard): RunState {
 }
 
 export async function handleListFolders(input: { workspaceId: string; workspaceDirectory: string; folder: string }, _context: PluginHandlerContext) {
-  return listFolders(findRoot(input.workspaceDirectory), input.folder);
+  return listFolders(await findRootAsync(input.workspaceDirectory), input.folder);
 }
 
 // Runs only when the user picks a folder, or stops saving, in the panel.
@@ -62,5 +364,5 @@ export async function handleSetHistoryFolder(
   input: { workspaceId: string; workspaceDirectory: string; folder: string | null },
   _context: PluginHandlerContext,
 ) {
-  return { savedTo: await setHistoryFolder(findRoot(input.workspaceDirectory), input.folder) };
+  return { savedTo: await setHistoryFolder(await findRootAsync(input.workspaceDirectory), input.folder) };
 }

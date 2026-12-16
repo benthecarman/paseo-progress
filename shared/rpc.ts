@@ -1,7 +1,8 @@
-import { defineRpc } from "@getpaseo/plugin";
+import { defineRpc, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
 import { answerSchema, type SendResult } from "./answers.ts";
 import type { Dashboard } from "./dashboard.ts";
+import { ticketStatusSchema, type TicketMetrics } from "./events.ts";
 import type { WhatsNew } from "./whats-new.ts";
 
 // `root`: the worktree root the file was read from, which stored paths are
@@ -32,9 +33,29 @@ export const getDashboard = defineRpc({
 });
 
 export type RunState = "closed" | "ticketsLeft" | "ticketsSettled";
+export type AttentionProgress = {
+  percent?: number;
+  eta?: string;
+  detail?: string;
+  ticketId?: string;
+  ticketTitle?: string;
+  ticker?: string;
+  metrics?: TicketMetrics;
+  doneCount: number;
+  totalCount: number;
+};
 // `agents`: the agents that wrote to a working ticket (see workingAgentIds), so
 // the pill can spin while a helper in another worktree works on one.
-export type AttentionResult = { configured: boolean; questions: number; stuck: number; run: RunState; agents: string[] };
+export type AttentionResult = {
+  configured: boolean;
+  questions: number;
+  stuck: number;
+  run: RunState;
+  agents: string[];
+  title?: string;
+  updatedAt?: string | null;
+  progress?: AttentionProgress;
+};
 
 export const getAttention = defineRpc({
   name: "progress.attention",
@@ -43,6 +64,104 @@ export const getAttention = defineRpc({
     workspaceDirectory: z.string().min(1),
   }),
   output: z.custom<AttentionResult>(),
+});
+
+export const subscribeDashboard = defineSubscription({
+  name: "progress.dashboard.subscribe",
+  input: z.object({
+    workspaceId: z.string().min(1),
+    workspaceDirectory: z.string().min(1),
+  }),
+  event: z.custom<DashboardResult>(),
+});
+
+export const subscribeAttention = defineSubscription({
+  name: "progress.attention.subscribe",
+  input: z.object({
+    workspaces: z.array(
+      z.object({
+        workspaceId: z.string().min(1),
+        workspaceDirectory: z.string().min(1),
+      }),
+    ),
+  }),
+  event: z.custom<{ updates: Record<string, AttentionResult> }>(),
+});
+
+export type RunSummary = {
+  workspaceId: string;
+  workspaceName: string;
+  workspaceDirectory: string;
+  projectName?: string;
+  title: string;
+  subtitle?: string;
+  run: RunState;
+  startedAt?: string;
+  updatedAt?: string | null;
+  finishedOutcome?: string;
+  questions: number;
+  stuck: number;
+  percent: number;
+  doneCount: number;
+  totalCount: number;
+  eta?: string;
+  detail?: string;
+  ticker?: string;
+  metrics?: TicketMetrics;
+  agents: string[];
+};
+
+export const getAllRuns = defineRpc({
+  name: "progress.runs.all",
+  input: z.object({ includeFinished: z.boolean().optional() }),
+  output: z.custom<{ runs: RunSummary[] }>(),
+});
+
+export const subscribeAllRuns = defineSubscription({
+  name: "progress.runs.subscribe",
+  input: z.object({ includeFinished: z.boolean().optional() }),
+  event: z.custom<{ runs: RunSummary[] }>(),
+});
+
+export const mutateDashboard = defineRpc({
+  name: "progress.mutate",
+  input: z.discriminatedUnion("action", [
+    z.object({
+      action: z.literal("finish"),
+      workspaceId: z.string().min(1),
+      workspaceDirectory: z.string().min(1),
+      outcome: z.string().trim().min(1),
+    }),
+    z.object({
+      action: z.literal("clear_stuck"),
+      workspaceId: z.string().min(1),
+      workspaceDirectory: z.string().min(1),
+      stuckId: z.string().min(1),
+    }),
+    z.object({
+      action: z.literal("set_ticket_status"),
+      workspaceId: z.string().min(1),
+      workspaceDirectory: z.string().min(1),
+      ticketId: z.string().min(1),
+      status: ticketStatusSchema,
+    }),
+  ]),
+  output: z.object({ ok: z.boolean() }),
+});
+
+export type HttpIngestStatus = {
+  enabled: boolean;
+  running: boolean;
+  bind: string;
+  port: number | null;
+  baseUrl: string | null;
+  error?: string;
+};
+
+export const getHttpIngestStatus = defineRpc({
+  name: "progress.http-ingest.status",
+  input: z.object({}),
+  output: z.custom<HttpIngestStatus>(),
 });
 
 const answerTarget = z.object({
@@ -180,6 +299,7 @@ export const previewDeliverable = defineRpc({
     z.object({ kind: z.literal("pdf"), bytes: z.number() }),
     z.object({ kind: z.literal("text"), text: z.string(), bytes: z.number(), truncated: z.boolean() }),
     z.object({ kind: z.literal("markdown"), markdown: z.string(), bytes: z.number(), truncated: z.boolean() }),
+    z.object({ kind: z.literal("html"), html: z.string(), bytes: z.number(), truncated: z.boolean() }),
     z.object({ kind: z.literal("folder"), entries: z.array(z.object({ name: z.string(), folder: z.boolean() })), truncated: z.boolean() }),
     z.object({ kind: z.literal("outside") }),
   ]),

@@ -1,4 +1,4 @@
-import { type PluginWorkspacePanelProps, useWorkspace } from "@getpaseo/plugin/client";
+import { type PluginWorkspacePanelProps, useRpc, useWorkspace } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { DeliverablesList } from "./deliverables";
 import { LauncherBanner, SkillBanner, useToolsState } from "./launcher";
@@ -10,9 +10,10 @@ import { IconSwap, PressScale, Presence, StaggerRoot, nativeDriver } from "./mot
 import { SectionTitle } from "./section-title";
 import { raised } from "./surfaces";
 import { unbroken, When } from "./when";
-import { ReportedProgressLine } from "./reported-progress";
+import { MetricsChips, ReportedProgressLine } from "./reported-progress";
 import React, { useEffect, useRef, useState } from "react";
-import { ActivityIndicator, Animated, Platform, ScrollView, Text, View } from "react-native";
+import { ActivityIndicator, Animated, Platform, Pressable, ScrollView, Text, View } from "react-native";
+import { mutateDashboard } from "../shared/rpc";
 import {
   finishedToFold,
   isFinished,
@@ -222,6 +223,7 @@ function DashboardView({
   navigation: PluginWorkspacePanelProps["navigation"];
 }) {
   const { messages: m, locale } = useProgressLanguage();
+  const mutate = useRpc(mutateDashboard);
   const headline = clientHeadline(locale, dashboard);
   const now = useNow(15_000);
   const hasHistory = dashboard.activity.length + dashboard.questions.answered.length + dashboard.deliverables.length > 0;
@@ -232,6 +234,8 @@ function DashboardView({
   const ticketsLiveness = livenessOf(dashboard, agentRunning);
   const liveness = livenessOf(dashboard, agentRunning || anyAgentRunning(workingAgentIds(dashboard.tickets), runningAgents));
   const statusLine = statusLineState(dashboard, liveness);
+  const canQuickFinish = Boolean(dashboard.run && !dashboard.run.finished && statusLine === "settled" && dashboard.questions.open.length === 0 && dashboard.stuck.length === 0);
+  const [finishing, setFinishing] = useState(false);
   // Two columns when opened as a wide tab; one in the narrow Explorer pane.
   const [wide, setWide] = useState(false);
   const attachmentContext = { workspaceId, workspaceDirectory, navigation };
@@ -244,6 +248,32 @@ function DashboardView({
             <Text accessibilityRole="header" style={{ flex: 1, color: colors.foreground, fontSize: 15, lineHeight: 21, fontWeight: "600" }}>
               {dashboard.run?.title ?? "Progress"}
             </Text>
+            {canQuickFinish ? (
+              <Pressable
+                accessibilityRole="button"
+                disabled={finishing}
+                onPress={() => {
+                  setFinishing(true);
+                  void mutate({
+                    action: "finish",
+                    workspaceId,
+                    workspaceDirectory,
+                    outcome: "All items completed",
+                  }).finally(() => setFinishing(false));
+                }}
+                style={({ pressed }) => ({
+                  paddingHorizontal: 8,
+                  paddingVertical: 3,
+                  borderRadius: 5,
+                  ...raised(colors),
+                  backgroundColor: pressed ? colors.surface2 : colors.surface1,
+                })}
+              >
+                <Text style={{ color: colors.statusSuccess, fontSize: 12, fontWeight: "600" }}>
+                  {finishing ? "Finishing…" : "Finish run"}
+                </Text>
+              </Pressable>
+            ) : null}
             <SettingsButton colors={colors} onPress={openSettings} />
           </View>
           {dashboard.run?.subtitle ? <Text style={{ color: colors.foregroundMuted, fontSize: 12, lineHeight: 18 }}>{dashboard.run.subtitle}</Text> : null}
@@ -323,8 +353,8 @@ function DashboardView({
       <Presence show={Boolean(dashboard.issues.length)} order={1}>
         {dashboard.issues.length ? <IssuesNotice colors={colors} issues={dashboard.issues} file={file} /> : null}
       </Presence>
-      <Presence show={Boolean(dashboard.progress.totalMin > 0)} order={2}>
-        {dashboard.progress.totalMin > 0 ? (
+      <Presence show={Boolean(dashboard.progress.segments.length > 0)} order={2}>
+        {dashboard.progress.segments.length > 0 ? (
           <ProgressBar colors={colors} progress={dashboard.progress} tickets={dashboard.tickets} runningAgents={runningAgents} liveness={ticketsLiveness} />
         ) : null}
       </Presence>
@@ -345,7 +375,16 @@ function DashboardView({
             ) : null}
           </Presence>
           <Presence show={Boolean(dashboard.stuck.length)} order={3}>
-            {dashboard.stuck.length ? <StuckSection colors={colors} items={dashboard.stuck} now={now} /> : null}
+            {dashboard.stuck.length ? (
+              <StuckSection
+                colors={colors}
+                items={dashboard.stuck}
+                now={now}
+                onClear={(stuckId) => {
+                  void mutate({ action: "clear_stuck", workspaceId, workspaceDirectory, stuckId });
+                }}
+              />
+            ) : null}
           </Presence>
           <Presence show order={4}>
             <Card colors={colors} icon="ListChecks" title={m.itemHeading(dashboard.run?.itemLabel ?? "Ticket")}>
@@ -551,7 +590,9 @@ function ProgressBar({
           <Text style={{ color: colors.foreground, fontWeight: "600" }}>{progress.percent}%</Text> {narrow ? m.workDoneShort : m.workDoneLong}
         </Text>
         <Text style={{ color: colors.foregroundMuted, fontSize: 12, lineHeight: 18 }}>
-          {formatClientWorkDone(locale, progress.doneMin, progress.totalMin, progress.tookMin)}
+          {progress.totalMin > 0
+            ? formatClientWorkDone(locale, progress.doneMin, progress.totalMin, progress.tookMin)
+            : `${tickets.filter((t) => t.status === "done").length}/${tickets.filter((t) => t.status !== "skipped").length}`}
         </Text>
       </View>
       <View
@@ -614,7 +655,17 @@ function Shimmer() {
 
 const STUCK_ICON: Record<StuckItem["kind"], string> = { blocked: "Ban", overdue: "Hourglass", manual: "Flag" };
 
-function StuckSection({ colors, items, now }: { colors: Colors; items: StuckItem[]; now: number }) {
+function StuckSection({
+  colors,
+  items,
+  now,
+  onClear,
+}: {
+  colors: Colors;
+  items: StuckItem[];
+  now: number;
+  onClear?(stuckId: string): void;
+}) {
   const { messages: m, locale } = useProgressLanguage();
   const narrow = useNarrow();
   return (
@@ -644,6 +695,22 @@ function StuckSection({ colors, items, now }: { colors: Colors; items: StuckItem
               <When colors={colors} iso={item.since} now={now} />
             </Text>
           </View>
+          {item.kind === "manual" && onClear ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Clear ${item.id}`}
+              onPress={() => onClear(item.id)}
+              style={({ pressed }) => ({
+                alignSelf: "flex-start",
+                paddingHorizontal: 7,
+                paddingVertical: 3,
+                borderRadius: 4,
+                backgroundColor: pressed ? colors.surface2 : colors.surface1,
+              })}
+            >
+              <Text style={{ color: colors.foregroundMuted, fontSize: 11, fontWeight: "500" }}>Clear</Text>
+            </Pressable>
+          ) : null}
         </View>
       ))}
     </View>
@@ -825,6 +892,7 @@ function TicketRow({
           {ticket.title}
         </Text>
         {ticket.progress ? <ReportedProgressLine colors={colors} progress={ticket.progress} now={now} /> : null}
+        <MetricsChips colors={colors} metrics={ticket.metrics} max={4} />
         {ticket.status === "working" && ticket.stage && ticket.stageSince ? (
           <Text style={{ color: colors.foregroundMuted, fontSize: 12, lineHeight: 17 }}>
             {m.stageStarted(ticket.stage)}
@@ -849,7 +917,7 @@ function TicketRow({
       <Text
         style={{ minWidth: 44, flexShrink: 0, textAlign: "right", color: colors.foregroundMuted, fontSize: 12, lineHeight: 18, fontVariant: ["tabular-nums"] }}
       >
-        {formatClientMinutes(locale, ticket.estimateMin)}
+        {ticket.estimateMin > 0 ? formatClientMinutes(locale, ticket.estimateMin) : ""}
       </Text>
       {narrow ? null : (
         <View style={{ paddingTop: 2 }}>

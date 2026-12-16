@@ -19,10 +19,11 @@ const HOME = await realpath(await mkdtemp(join(tmpdir(), "progress-home-")));
 process.env.HOME = HOME;
 test.after(() => rm(HOME, { recursive: true, force: true }));
 
-function context(cwd: string) {
+function context(cwd: string): AgentToolContext {
   return {
     agent: { id: "agent-7", workspaceId: "w", parentAgentId: null, provider: "claude", cwd, title: null, background: false, metadata: {} },
     paseo: {} as AgentToolContext["paseo"],
+    notifications: { send: async () => ({ status: "sent", notificationId: "n1", suppressed: false }) } as unknown as AgentToolContext["notifications"],
     signal: new AbortController().signal,
   };
 }
@@ -161,8 +162,11 @@ test("a bad input comes back as an error with the command's message, and records
   assert.match(letter.text!, /^--recommend must be one of the option letters: A\./);
   assert.deepEqual(await w.dashboard(), before);
 
-  const status = progressTools.find((tool) => tool.name === "progress_ticket_update")!.input.safeParse({ id: "T01", status: "in_progress" });
+  const status = progressTools.find((tool) => tool.name === "progress_ticket_update")!.input.safeParse({ id: "T01", status: "not_a_status" });
   assert.equal(status.success, false, "Paseo turns away a status the command doesn't know before it runs");
+  const alias = progressTools.find((tool) => tool.name === "progress_ticket_update")!.input.safeParse({ id: "T01", status: "in_progress" });
+  assert.equal(alias.success, true);
+  assert.equal((alias.data as { status?: string }).status, "working");
   const kind = progressTools.find((tool) => tool.name === "progress_deliverable_add")!.input.safeParse({ title: "x", target: "x", kind: "image" });
   assert.equal(kind.success, false);
 });
@@ -192,8 +196,7 @@ function sessionOpen(request: Partial<PluginSessionOpenRequest>, host: unknown =
   let hook: ((input: { request: PluginSessionOpenRequest }, context: { paseo: unknown }) => Promise<unknown>) | undefined;
   attachProgressTools({
     addHook: (name: string, handler: typeof hook) => {
-      assert.equal(name, "agent.open.before");
-      hook = handler;
+      if (name === "agent.open.before") hook = handler;
       return () => {};
     },
   } as unknown as PluginServerContext);
@@ -238,7 +241,8 @@ test("every agent gets the Progress tools, after the ones already in the request
       "paseo_progress",
     ],
   );
-  assert.equal(added.env && Object.keys(added.env).length, 0, "nothing else changes");
+  assert.equal(added.env?.PASEO_PROGRESS_WORKSPACE_ID, "w");
+  assert.equal(added.env?.PASEO_PROGRESS_AGENT_ID, "a");
 });
 
 test("the note after a question names the answer tool's fields", () => {
@@ -268,7 +272,7 @@ test("the skill loads every tool in one search", async () => {
 test("tools describe themselves with the command's help text", () => {
   const ask = progressTools.find((tool) => tool.name === "progress_question_ask")!;
   assert.match(ask.description, /A question is big when one of these holds, and only then/);
-  assert.match(progressTools.find((tool) => tool.name === "progress_ticket_update")!.description, /Statuses: not_started, working, blocked, done, skipped\./);
+  assert.match(progressTools.find((tool) => tool.name === "progress_ticket_update")!.description, /Statuses: not_started, working, blocked, done, skipped/);
 });
 
 function paseo(mcp: { enabled?: boolean; injectIntoAgents: boolean }) {

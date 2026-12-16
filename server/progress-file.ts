@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
-import { readFile, stat } from "node:fs/promises";
+import { readFile, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import {
@@ -54,6 +54,25 @@ type Views = { shown: View; buildsOn: View };
 
 type Store = { directory: string; shown: string };
 
+const REALPATH_CACHE_TTL_MS = 30_000;
+const REALPATH_CACHE_MAX = 500;
+const realpathCache = new Map<string, { value: string; expiresAt: number }>();
+
+async function cachedRealpath(root: string): Promise<string> {
+  const hit = realpathCache.get(root);
+  if (hit && Date.now() < hit.expiresAt) return hit.value;
+  let real = root;
+  try {
+    real = await realpath(root);
+  } catch {}
+  if (realpathCache.size >= REALPATH_CACHE_MAX) {
+    const first = realpathCache.keys().next().value;
+    if (first !== undefined) realpathCache.delete(first);
+  }
+  realpathCache.set(root, { value: real, expiresAt: Date.now() + REALPATH_CACHE_TTL_MS });
+  return real;
+}
+
 export function outsideDirectory(root: string, home = homedir()): string {
   let real = root;
   try {
@@ -63,9 +82,40 @@ export function outsideDirectory(root: string, home = homedir()): string {
   return join(stateRoot(home), `${basename(real)}-${hash}`);
 }
 
-function findStore(root: string, home = homedir()): Store {
-  const directory = outsideDirectory(root, home);
+export async function outsideDirectoryAsync(root: string, home = homedir()): Promise<string> {
+  const real = await cachedRealpath(root);
+  const hash = createHash("sha1").update(real).digest("hex").slice(0, 8);
+  return join(stateRoot(home), `${basename(real)}-${hash}`);
+}
+
+export const INBOX_FILE_NAME = "inbox.jsonl";
+
+export async function inboxPathFor(root: string, workspace: WorkspaceId | null, home = homedir()): Promise<string> {
+  const dir = await outsideDirectoryAsync(root, home);
+  return join(dir, workspace ? `inbox-${workspace}.jsonl` : INBOX_FILE_NAME);
+}
+
+async function findStoreAsync(root: string, home = homedir()): Promise<Store> {
+  const directory = await outsideDirectoryAsync(root, home);
   return { directory, shown: directory.startsWith(home) ? `~${directory.slice(home.length)}` : directory };
+}
+
+type ChangeListener = (directory: string, event?: ProgressEvent) => void;
+const changeListeners = new Set<ChangeListener>();
+
+export function onProgressFileChanged(listener: ChangeListener): () => void {
+  changeListeners.add(listener);
+  return () => {
+    changeListeners.delete(listener);
+  };
+}
+
+export function notifyProgressFileChanged(directory: string, event?: ProgressEvent): void {
+  for (const listener of changeListeners) {
+    try {
+      listener(directory, event);
+    } catch {}
+  }
 }
 
 // The parsed file per folder, kept until its size, change time or file moves.
@@ -80,7 +130,7 @@ const dashboards = new WeakMap<View, { dashboard: Dashboard; from: number; until
 // Stale and overdue checks use the daemon host's clock, the same clock the
 // command stamps events with.
 export async function readProgress(at: DashboardAt, now = new Date()): Promise<ProgressRead> {
-  const store = findStore(at.root);
+  const store = await findStoreAsync(at.root);
   const file = join(store.shown, PROGRESS_FILE_NAME);
   const parsed = await readParsed(store.directory);
   if (parsed === null) return { configured: false, dashboard: EMPTY_DASHBOARD, file };
@@ -98,7 +148,7 @@ export async function readProgress(at: DashboardAt, now = new Date()): Promise<P
 
 // The events of the latest run, oldest first.
 export async function readLatestRun(at: DashboardAt): Promise<ProgressEvent[]> {
-  const parsed = await readParsed(findStore(at.root).directory);
+  const parsed = await readParsed(await outsideDirectoryAsync(at.root));
   return latestRun(parsed ? viewOf(parsed, at.workspace).shown.events : []).map(({ event }) => event);
 }
 
@@ -109,9 +159,10 @@ export async function appendProgress<T>(
   write: (state: { dashboard: Dashboard; nextIds: NextIds; events: ProgressEvent[] }) => { event: EventDraft; result: T },
   after?: (run: SavedRun | null) => Promise<void>,
 ): Promise<T> {
-  const { directory } = findStore(at.root);
+  const directory = await outsideDirectoryAsync(at.root);
   await makeFolder(directory);
-  return withLock(directory, LOCK_NAME, async () => {
+  let writtenEvent: ProgressEvent | undefined;
+  const output = await withLock(directory, LOCK_NAME, async () => {
     const text = (await readText(directory)) ?? "";
     const { buildsOn } = workspaceView(parseFile(text), at.workspace);
     const { dashboard, nextIds } = reduceProgress(buildsOn, now());
@@ -120,6 +171,7 @@ export async function appendProgress<T>(
     if (!checked.success) {
       throw new InvalidEvent(checked.error.issues.map((issue) => `${issue.path.join(".") || "value"}: ${issue.message}`).join("; "));
     }
+    writtenEvent = checked.data;
     const compacted = compactRepeated(text, checked.data);
     let written: string | null = null;
     if (compacted !== null) {
@@ -143,6 +195,8 @@ export async function appendProgress<T>(
     }
     return result;
   });
+  notifyProgressFileChanged(directory, writtenEvent);
+  return output;
 }
 
 // A job that reports its progress every minute, often with a ticker line
@@ -178,7 +232,17 @@ export function compactRepeated(text: string, event: ProgressEvent): string | nu
     // A workspace's first line marks where it split off the folder's run (see `workspaceView`), so it stays put.
     if (event.ws && !lines.slice(0, index).some((line) => workspaceOf(line) === event.ws)) return null;
     lines.splice(index, 1);
-    lines.push(JSON.stringify(event.type === "ticker.set" ? event : { ...earlier, ...withoutUndefined(event) }));
+    const merged =
+      event.type === "ticker.set"
+        ? event
+        : {
+            ...earlier,
+            ...withoutUndefined(event),
+            ...(earlier.type === "ticket.update" && event.type === "ticket.update" && (earlier.metrics || event.metrics)
+              ? { metrics: { ...(earlier.metrics ?? {}), ...(event.metrics ?? {}) } }
+              : {}),
+          };
+    lines.push(JSON.stringify(merged));
     return `${lines.join("\n")}\n`;
   }
   return null;

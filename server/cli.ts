@@ -1,16 +1,28 @@
 // The command agents run to record progress. Each command appends one event
 // to the worktree's progress file and prints what it recorded.
+import { spawn } from "node:child_process";
 import { realpathSync, statSync } from "node:fs";
 import { relative, resolve } from "node:path";
+import type { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { isSettled, type Dashboard, type NextIds, type Ticket } from "../shared/dashboard.ts";
-import { DELIVERABLE_KINDS, PROGRESS_FIELDS, TICKET_STATUSES, type FileLink, type ProgressEvent } from "../shared/events.ts";
+import {
+  DELIVERABLE_KINDS,
+  normalizeTicketStatus,
+  PROGRESS_FIELDS,
+  TICKET_STATUSES,
+  type FileLink,
+  type ProgressEvent,
+  type TicketMetrics,
+} from "../shared/events.ts";
 import { QUESTION_MODE_RULES, type QuestionMode } from "../shared/question-modes.ts";
+import { ingestProgressPayload } from "./ingest.ts";
 import { appendProgress, InvalidEvent, readLatestRun, readProgress, type EventDraft } from "./progress-file.ts";
 import { outside, progressRoot } from "./paths.ts";
 import { installLauncher } from "./launcher.ts";
 import { saveRunCopy } from "./store.ts";
+import { StreamAggregator } from "./stream-parser.ts";
 import { readQuestionMode } from "./question-mode.ts";
 import { dashboardText } from "../shared/show.ts";
 import { formatEta, formatMinutes } from "../shared/format.ts";
@@ -22,6 +34,7 @@ export interface CliOptions {
   cwd: string;
   now?: () => Date;
   out?: (line: string) => void;
+  stdin?: Readable;
   // The Paseo agent running the command, recorded on each event it writes.
   agentId?: string;
   agentCwd?: string;
@@ -70,11 +83,32 @@ function minutesOption(value: unknown, name: string): number | undefined {
 
 function statusOption(value: unknown) {
   if (value === undefined) return undefined;
-  const status = String(value).replace(/-/g, "_");
-  if (!(TICKET_STATUSES as readonly string[]).includes(status)) {
+  const normalized = normalizeTicketStatus(String(value));
+  if (!normalized) {
     throw new UsageError(`--status must be one of: ${TICKET_STATUSES.join(", ")}.`);
   }
-  return status as (typeof TICKET_STATUSES)[number];
+  return normalized;
+}
+
+function metricsOption(values: unknown): TicketMetrics | undefined {
+  const entries = listOption(values);
+  if (!entries.length) return undefined;
+  const metrics: TicketMetrics = {};
+  for (const raw of entries) {
+    const eq = raw.indexOf("=");
+    if (eq <= 0) throw new UsageError(`--metric must look like "key=value" (or "key=" to clear), got "${raw}".`);
+    const key = raw.slice(0, eq).trim();
+    const valRaw = raw.slice(eq + 1).trim();
+    if (!key) throw new UsageError(`--metric needs a key, got "${raw}".`);
+    if (valRaw === "") {
+      metrics[key] = "";
+    } else if (/^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(valRaw) && Number.isFinite(Number(valRaw))) {
+      metrics[key] = Number(valRaw);
+    } else {
+      metrics[key] = valRaw;
+    }
+  }
+  return metrics;
 }
 
 // "73", "73%", "73.5" or a count, "26000/36400", as percent rounded to a tenth. "" clears it.
@@ -259,6 +293,11 @@ function shown(key: string, value: unknown, now: Date) {
   if (value === "" && (PROGRESS_FIELDS as readonly string[]).includes(key)) return "cleared";
   if (key === "progress") return `${value}%`;
   if (key === "eta") return formatEta(String(value), now.getTime());
+  if (key === "metrics" && value && typeof value === "object") {
+    return Object.entries(value as Record<string, string | number>)
+      .map(([k, v]) => (v === "" ? `${k} cleared` : `${k}=${v}`))
+      .join(" ");
+  }
   return typeof value === "object" ? ((value as FileLink).path ?? (value as FileLink).url) : value;
 }
 
@@ -292,33 +331,44 @@ const commands: Record<string, Command> = {
     },
   },
   "ticket add": {
-    usage: `ticket add "<title>" --estimate <minutes> [--status <status>] [--stage <name>] [--waits-for <id>] [--source <path or http(s) URL>[=<label>]]`,
+    usage: `ticket add "<title>" [--estimate <minutes>] [--status <status>] [--stage <name>] [--waits-for <id>] [--source <path or http(s) URL>[=<label>]] [--watch-file <path>]`,
     summary:
-      "Add a ticket. Prints its id (T01, T02, ...). --stage names the step in progress when it starts as working, like Build. --waits-for names a ticket it can't start before; that is the order of work, not a blocker. --source is where the ticket is written up, like its spec file or issue link.",
+      "Add a ticket. Prints its id (T01, T02, ...). --estimate is optional. --stage names the step in progress when it starts as working, like Build. --waits-for names a ticket it can't start before. --source is where the ticket is written up. --watch-file watches a JSON/JSONL status file written by a script for live updates.",
     options: {
       estimate: { type: "string" },
       status: { type: "string" },
       stage: { type: "string" },
       "waits-for": { type: "string" },
       source: { type: "string" },
+      "watch-file": { type: "string" },
     },
     run({ positionals, values, state, cwd, root }) {
       const waitsFor = values["waits-for"] === undefined ? undefined : existingTicket(state, stringOption(values["waits-for"])).id;
       const title = required(positionals[0], "ticket title");
       const estimateMin = minutesOption(values.estimate, "estimate");
-      if (estimateMin === undefined) throw new UsageError("Missing --estimate <minutes>.");
       const source = values.source === undefined ? undefined : parseFile(String(values.source), cwd, root);
       const stage = stringOption(values.stage)?.trim() || undefined;
+      const watchFile = stringOption(values["watch-file"])?.trim() || undefined;
       const id = state.nextIds.ticket;
       return {
-        event: { type: "ticket.add", id, title, estimateMin, status: statusOption(values.status), stage, waitsFor, source },
-        message: `Added ${id}: ${title} (${formatMinutes(estimateMin)})${stage ? `, stage ${stage}` : ""}${waitsFor ? `, waits for ${waitsFor}` : ""}${source ? `, source ${source.path ?? source.url}` : ""}`,
+        event: {
+          type: "ticket.add",
+          id,
+          title,
+          ...(estimateMin !== undefined ? { estimateMin } : {}),
+          status: statusOption(values.status),
+          stage,
+          waitsFor,
+          source,
+          ...(watchFile ? { watchFile } : {}),
+        },
+        message: `Added ${id}: ${title}${estimateMin !== undefined ? ` (${formatMinutes(estimateMin)})` : ""}${stage ? `, stage ${stage}` : ""}${waitsFor ? `, waits for ${waitsFor}` : ""}${source ? `, source ${source.path ?? source.url}` : ""}${watchFile ? `, watching ${watchFile}` : ""}`,
       };
     },
   },
   "ticket update": {
-    usage: `ticket update <id> [--status <status>] [--stage <name>] [--title <text>] [--estimate <minutes>] [--note <text>] [--waits-for <id>] [--source <path or http(s) URL>[=<label>]] [--progress <percent>] [--eta <time>] [--detail <text>]`,
-    summary: `Change a ticket. Statuses: ${TICKET_STATUSES.join(", ")}. --stage names the step in progress, like Build or Fixes ("" clears it). --waits-for names a ticket it can't start before ("" clears it); waiting is not stuck, so don't mark it blocked for that. --source is where the ticket is written up ("" clears it). For a long job that reports how far it is, like a training run: --progress is the percent done, like 73, or a count like 26000/36400; --eta is when it should be done, as the time left like 25m or 1h 20m, a clock time like 16:10, or an ISO time; --detail is one line about where it is, like "Step 26000/36400". "" clears each, and they go away once the ticket is done or skipped. Report as often as every minute: a report keeps the ticket from turning stuck, stays out of its history, and replaces the previous one while nothing else was recorded in between.`,
+    usage: `ticket update <id> [--status <status>] [--stage <name>] [--title <text>] [--estimate <minutes>] [--note <text>] [--waits-for <id>] [--source <path or http(s) URL>[=<label>]] [--watch-file <path>] [--progress <percent>] [--eta <time>] [--detail <text>] [--metric <key=val> ...]`,
+    summary: `Change a ticket. Statuses: ${TICKET_STATUSES.join(", ")} (also accepts pending, in_progress, running, completed, failed). --stage names the step in progress, like Build or Fixes ("" clears it). --waits-for names a ticket it can't start before ("" clears it). --source is where the ticket is written up ("" clears it). --watch-file watches a JSON/JSONL status file written by a script ("" clears it). For a long job that reports how far it is, like a training run: --progress is the percent done, like 73, or a count like 26000/36400; --eta is when it should be done; --detail is one line about where it is; --metric key=val attaches key-value metrics (repeatable, key= clears). "" clears each progress field.`,
     options: {
       status: { type: "string" },
       stage: { type: "string" },
@@ -327,9 +377,11 @@ const commands: Record<string, Command> = {
       note: { type: "string" },
       "waits-for": { type: "string" },
       source: { type: "string" },
+      "watch-file": { type: "string" },
       progress: { type: "string" },
       eta: { type: "string" },
       detail: { type: "string" },
+      metric: { type: "string", multiple: true },
     },
     run({ positionals, values, state, cwd, root, now }) {
       const ticket = existingTicket(state, positionals[0]);
@@ -352,15 +404,19 @@ const commands: Record<string, Command> = {
         note: stringOption(values.note),
         waitsFor,
         source: values.source === undefined ? undefined : String(values.source).trim() === "" ? ("" as const) : parseFile(String(values.source), cwd, root),
+        watchFile: stringOption(values["watch-file"]),
         progress: percentOption(values.progress),
         eta: etaOption(values.eta, now),
         detail: detailOption(values.detail),
+        metrics: metricsOption(values.metric),
       };
       const changes = Object.entries(event).filter(([key, value]) => key !== "type" && key !== "id" && value !== undefined);
       if (!changes.length)
-        throw new UsageError("Nothing to change. Pass --status, --stage, --title, --estimate, --note, --waits-for, --source, --progress, --eta, or --detail.");
+        throw new UsageError(
+          "Nothing to change. Pass --status, --stage, --title, --estimate, --note, --waits-for, --source, --watch-file, --progress, --eta, --detail, or --metric.",
+        );
       const status = event.status ?? ticket.status;
-      if (isSettled({ status }) && PROGRESS_FIELDS.some((field) => event[field] !== undefined && String(event[field]).trim() !== "")) {
+      if (isSettled({ status }) && (["progress", "eta", "detail"] as const).some((field) => event[field] !== undefined && String(event[field]).trim() !== "")) {
         throw new UsageError(`${ticket.id} is ${status}. Progress shows only on a ticket that isn't done or skipped.`);
       }
       return { event, message: `Updated ${ticket.id}: ${changes.map(([key, value]) => `${key} ${shown(key, value, now)}`).join(", ")}` };
@@ -619,6 +675,10 @@ function guessKind(target: string, isUrl: boolean, cwd: string): (typeof DELIVER
 }
 
 const SHOW_SUMMARY = "Print the dashboard as text: what the user sees in the Progress panel.";
+const PIPE_SUMMARY =
+  "Mirror stdin to stdout while parsing tqdm, percentages, step X/Y, ETA, metrics, or PASEO_PROGRESS JSON lines into the dashboard.";
+const RUN_SUMMARY =
+  "Run a command, mirror its stdout/stderr, and automatically feed parsed progress (tqdm, %, step X/Y, metrics, JSON) into a ticket. Use --complete to mark the ticket done/blocked on exit.";
 const INSTALL_SUMMARY =
   "Write the paseo-progress launcher (default ~/.local/bin/paseo-progress). It runs this command from whichever copy of the plugin Paseo is running.";
 const DEFAULT_LAUNCHER = "~/.local/bin/paseo-progress";
@@ -639,11 +699,154 @@ function help(): string {
     `Add --help after any command for its options.`,
     "",
     ...Object.values(commands).flatMap((command) => [`  ${command.usage}`, `      ${command.summary}`]),
+    `  pipe [--ticket <id>] [--title "<name>"] [--regex "<pattern>"] [--throttle <ms>] [--complete]`,
+    `      ${PIPE_SUMMARY}`,
+    `  run [--ticket <id>] [--title "<name>"] [--regex "<pattern>"] [--throttle <ms>] [--complete] -- <command...>`,
+    `      ${RUN_SUMMARY}`,
     `  show`,
     `      ${SHOW_SUMMARY}`,
     `  install-launcher [path]`,
     `      ${INSTALL_SUMMARY}`,
   ].join("\n");
+}
+
+function parseStreamFlags(rest: string[]): {
+  ticket?: string;
+  title?: string;
+  customRegex?: RegExp;
+  intervalMs: number;
+  complete: boolean;
+  command: string[];
+} {
+  const dashDash = rest.indexOf("--");
+  const flagArgs = dashDash === -1 ? rest : rest.slice(0, dashDash);
+  const command = dashDash === -1 ? [] : rest.slice(dashDash + 1);
+  const parsed = parseArgs({
+    args: flagArgs,
+    options: {
+      ticket: { type: "string" },
+      title: { type: "string" },
+      regex: { type: "string" },
+      throttle: { type: "string" },
+      complete: { type: "boolean" },
+    },
+    allowPositionals: true,
+    strict: true,
+  });
+  const finalCommand = command.length ? command : parsed.positionals;
+  const intervalMs = parsed.values.throttle ? Math.max(100, Number(parsed.values.throttle) || 2_000) : 2_000;
+  const customRegex = parsed.values.regex ? new RegExp(String(parsed.values.regex)) : undefined;
+  return {
+    ticket: stringOption(parsed.values.ticket)?.trim() || undefined,
+    title: stringOption(parsed.values.title)?.trim() || undefined,
+    customRegex,
+    intervalMs,
+    complete: Boolean(parsed.values.complete),
+    command: finalCommand,
+  };
+}
+
+async function runPipe(rest: string[], options: CliOptions, out: (line: string) => void, now: () => Date): Promise<number> {
+  if (rest.includes("--help") || rest.includes("-h")) {
+    out(`Usage: ${USAGE_NAME} pipe [--ticket <id>] [--title "<name>"] [--regex "<pattern>"] [--throttle <ms>] [--complete]\n\n${PIPE_SUMMARY}`);
+    return 0;
+  }
+  const flags = parseStreamFlags(rest);
+  const at = { root: progressRoot(options.cwd, options.agentCwd), workspace: options.workspace };
+  let ticketId = flags.ticket;
+  const aggregator = new StreamAggregator({
+    intervalMs: flags.intervalMs,
+    customRegex: flags.customRegex,
+    onFlush: async (payload) => {
+      const res = await ingestProgressPayload(
+        at,
+        {
+          ...payload,
+          ticket: payload.ticket ?? ticketId,
+          title: payload.title ?? flags.title,
+          agentId: options.agentId,
+        },
+        now,
+      );
+      if (res.ticketId) ticketId = res.ticketId;
+    },
+  });
+  const stream = options.stdin ?? process.stdin;
+  await new Promise<void>((resolveStream, rejectStream) => {
+    stream.on("data", (chunk: Buffer | string) => {
+      const text = typeof chunk === "string" ? chunk : chunk.toString("utf8");
+      if (!options.stdin) process.stdout.write(chunk);
+      aggregator.pushChunk(text);
+    });
+    stream.on("end", () => resolveStream());
+    stream.on("error", rejectStream);
+  });
+  await aggregator.finish();
+  if (flags.complete && ticketId) {
+    await ingestProgressPayload(at, { ticket: ticketId, status: "done", agentId: options.agentId }, now);
+  }
+  return 0;
+}
+
+async function runWrappedCommand(rest: string[], options: CliOptions, out: (line: string) => void, now: () => Date): Promise<number> {
+  if (rest.length === 0 || rest[0] === "--help" || rest[0] === "-h") {
+    out(`Usage: ${USAGE_NAME} run [--ticket <id>] [--title "<name>"] [--regex "<pattern>"] [--throttle <ms>] [--complete] -- <command...>\n\n${RUN_SUMMARY}`);
+    return rest.length === 0 ? 1 : 0;
+  }
+  const flags = parseStreamFlags(rest);
+  if (!flags.command.length) {
+    out(`Missing command after --.\nUsage: ${USAGE_NAME} run [--ticket <id>] [--complete] -- <command...>`);
+    return 1;
+  }
+  const at = { root: progressRoot(options.cwd, options.agentCwd), workspace: options.workspace };
+  let ticketId = flags.ticket;
+  const aggregator = new StreamAggregator({
+    intervalMs: flags.intervalMs,
+    customRegex: flags.customRegex,
+    onFlush: async (payload) => {
+      const res = await ingestProgressPayload(
+        at,
+        {
+          ...payload,
+          ticket: payload.ticket ?? ticketId,
+          title: payload.title ?? flags.title,
+          agentId: options.agentId,
+        },
+        now,
+      );
+      if (res.ticketId) ticketId = res.ticketId;
+    },
+  });
+
+  const [cmd, ...args] = flags.command;
+  const exitCode = await new Promise<number>((resolveExit) => {
+    const child = spawn(cmd, args, { cwd: options.cwd, env: process.env, stdio: ["inherit", "pipe", "pipe"] });
+    child.stdout?.on("data", (chunk: Buffer) => {
+      process.stdout.write(chunk);
+      aggregator.pushChunk(chunk.toString("utf8"));
+    });
+    child.stderr?.on("data", (chunk: Buffer) => {
+      process.stderr.write(chunk);
+      aggregator.pushChunk(chunk.toString("utf8"));
+    });
+    child.on("error", (err) => {
+      process.stderr.write(`${err.message}\n`);
+      resolveExit(127);
+    });
+    child.on("close", (code) => resolveExit(code ?? 1));
+  });
+
+  await aggregator.finish();
+  if (flags.complete && ticketId) {
+    await ingestProgressPayload(
+      at,
+      exitCode === 0
+        ? { ticket: ticketId, status: "done", agentId: options.agentId }
+        : { ticket: ticketId, status: "blocked", note: `Command exited with code ${exitCode}`, agentId: options.agentId },
+      now,
+    );
+  }
+  return exitCode;
 }
 
 export async function runCli(argv: string[], options: CliOptions): Promise<number> {
@@ -653,6 +856,22 @@ export async function runCli(argv: string[], options: CliOptions): Promise<numbe
   if (!first || first === "--help" || first === "-h" || first === "help") {
     out(help());
     return first ? 0 : 1;
+  }
+  if (first === "pipe") {
+    try {
+      return await runPipe(argv.slice(1), options, out, now);
+    } catch (error) {
+      out(error instanceof Error ? error.message : String(error));
+      return 1;
+    }
+  }
+  if (first === "run") {
+    try {
+      return await runWrappedCommand(argv.slice(1), options, out, now);
+    } catch (error) {
+      out(error instanceof Error ? error.message : String(error));
+      return 1;
+    }
   }
   if (first === "show" || first === "install-launcher") {
     if (argv.slice(1).includes("--help") || argv.slice(1).includes("-h")) {
@@ -735,9 +954,9 @@ function isMain(): boolean {
 if (isMain()) {
   runCli(process.argv.slice(2), {
     cwd: process.cwd(),
-    agentId: process.env.PASEO_AGENT_ID || undefined,
+    agentId: process.env.PASEO_AGENT_ID || process.env.PASEO_PROGRESS_AGENT_ID || undefined,
     agentCwd: process.env.PASEO_AGENT_CWD || undefined,
-    workspace: parseWorkspaceId(process.env.PASEO_WORKSPACE_ID),
+    workspace: parseWorkspaceId(process.env.PASEO_WORKSPACE_ID || process.env.PASEO_PROGRESS_WORKSPACE_ID),
   }).then(
     (code) => {
       process.exitCode = code;

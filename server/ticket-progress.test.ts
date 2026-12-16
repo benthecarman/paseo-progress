@@ -387,9 +387,10 @@ test("show prints a ticket's progress for the agent", async (t) => {
 test("the ticket update tool passes progress, ETA and detail to the command", async (t) => {
   const w = await trainingRun(t);
   const tool = progressTools.find((candidate) => candidate.name === "progress_ticket_update")!;
-  const context = {
+  const context: AgentToolContext = {
     agent: { id: "agent-7", workspaceId: A, parentAgentId: null, provider: "claude", cwd: w.directory, title: null, background: false, metadata: {} },
     paseo: {} as AgentToolContext["paseo"],
+    notifications: { send: async () => ({ status: "sent", notificationId: "n1", suppressed: false }) } as unknown as AgentToolContext["notifications"],
     signal: new AbortController().signal,
   };
   const result = await tool.execute(tool.input.parse({ id: "T02", progress: 40, eta: "2026-09-28T10:00:00Z", detail: "-- step 4" }), context);

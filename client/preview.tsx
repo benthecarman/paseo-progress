@@ -1,5 +1,5 @@
 import { type PluginWorkspacePanelProps, useRpc } from "@getpaseo/plugin/client";
-import { copyText, Icon, Markdown, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
+import { copyText, HtmlFrame, Icon, Markdown, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Image, type LayoutChangeEvent, Platform, Pressable, Text, useWindowDimensions, View, type ViewStyle } from "react-native";
@@ -11,6 +11,7 @@ import { PressScale } from "./motion";
 import { imageOutline, raised } from "./surfaces";
 import { FileChangedError, loadPieces } from "./pieces";
 import { PdfFrame } from "./pdf";
+import { StructuredTextPreview } from "./table-preview";
 import { videoRatio, VideoPlayer } from "./video";
 import { useProgressLanguage } from "./language";
 import { clientDevice, downloads, hostLinkQuery, openWorks } from "./host-link";
@@ -156,7 +157,7 @@ export function PreviewContent({
     if (fullScreen && !preview.isPending && !showsLayer) onFullScreen(false);
   }, [fullScreen, preview.isPending, showsLayer]);
   const room = roomForContent(windowHeight);
-  const maxMediaHeight = preview.data?.kind === "video" || preview.data?.kind === "pdf" ? Math.min(640, Math.max(200, room)) : 640;
+  const maxMediaHeight = preview.data?.kind === "video" || preview.data?.kind === "pdf" || preview.data?.kind === "html" ? Math.min(640, Math.max(240, room)) : 640;
   const mediaFrame = { borderRadius: 6, ...imageOutline(colors), backgroundColor: colors.surface1, opacity: stepping ? 0.6 : 1 } as const;
   const mediaStyle = { width: "100%", aspectRatio, maxHeight: maxMediaHeight, ...mediaFrame } as const;
   // Markdown's height depends on the user's text size, which a plugin can't read,
@@ -213,11 +214,19 @@ export function PreviewContent({
         </View>
       ) : null}
       {preview.data?.kind === "text" ? (
-        <View style={{ padding: 10, borderRadius: 6, backgroundColor: colors.surface0, opacity: stepping ? 0.6 : 1 }}>
-          <Text selectable style={{ color: colors.foreground, fontFamily: Platform.OS === "ios" ? "Menlo" : "monospace", fontSize: 12, lineHeight: 18 }}>
-            {preview.data.text}
-          </Text>
-          {preview.data.truncated ? truncatedNote(8) : null}
+        <StructuredTextPreview
+          colors={colors}
+          path={attachment.path}
+          text={preview.data.text}
+          monoFont={Platform.OS === "ios" ? "Menlo" : "monospace"}
+          dimmed={stepping}
+          truncatedNote={preview.data.truncated ? truncatedNote(8) : undefined}
+        />
+      ) : null}
+      {preview.data?.kind === "html" ? (
+        <View style={{ width: "100%", height: maxMediaHeight, borderRadius: 6, overflow: "hidden", ...imageOutline(colors), opacity: stepping ? 0.6 : 1 }}>
+          <HtmlFrame html={preview.data.html} fill scrollEnabled />
+          {preview.data.truncated ? truncatedNote(4) : null}
         </View>
       ) : null}
       {/* Straight on the dialog: Paseo's code blocks and tables bring their own fills. */}
@@ -496,7 +505,7 @@ const FOLDER_ROW_HEIGHT = ATTACHMENT_ROW.lineHeight + ATTACHMENT_ROW.paddingVert
 // Roughly how tall the preview draws, including wrapped lines.
 function estimatedHeight(
   data:
-    | { kind: "image" | "video" | "pdf" | "outside" }
+    | { kind: "image" | "video" | "pdf" | "html" | "outside" }
     | { kind: "text"; text: string }
     | { kind: "folder"; entries: unknown[]; truncated: boolean }
     | undefined,
@@ -505,7 +514,7 @@ function estimatedHeight(
 ): number {
   if (!data) return 0;
   if (data.kind === "folder") return Math.max(1, data.entries.length + (data.truncated ? 1 : 0)) * FOLDER_ROW_HEIGHT;
-  if (data.kind === "pdf") return maxMediaHeight;
+  if (data.kind === "pdf" || data.kind === "html") return maxMediaHeight;
   // The explanation and the prompt wrap to about seven lines.
   if (data.kind === "outside") return 7 * 18 + 28;
   if (data.kind !== "text") return Math.min(CONTENT_WIDTH / aspectRatio, maxMediaHeight);

@@ -1,7 +1,8 @@
 {
-  "name": "@stevecastaneda/paseo-progress",
-  "version": "1.22.5",
-  "description": "A live progress dashboard per Paseo workspace, drawn from a file agents write with the Progress tools or the paseo-progress command.",
+  "name": "paseo-progress",
+  "version": "2.0.0",
+  "private": true,
+  "description": "A live progress dashboard per Paseo workspace with script-fed ingestion (pipe/run, JSONL inbox, status file watch, HTTP push), subscriptions, metrics, and global runs view.",
   "keywords": [
     "coding-agents",
     "dashboard",
@@ -9,13 +10,11 @@
     "paseo-plugin",
     "progress"
   ],
-  "homepage": "https://github.com/stevecastaneda/paseo-plugins/tree/main/progress#readme",
+  "homepage": "https://github.com/benthecarman/paseo-progress#readme",
   "license": "MIT",
-  "author": "Steve Castaneda",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/stevecastaneda/paseo-plugins.git",
-    "directory": "progress"
+    "url": "git+https://github.com/benthecarman/paseo-progress.git"
   },
   "files": [
     "paseo-plugin.json",
@@ -33,23 +32,15 @@
     "!**/*.test.ts"
   ],
   "type": "module",
-  "publishConfig": {
-    "access": "public"
-  },
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "node --test \"*/*.test.ts\"",
-    "dev": "node ../scripts/dev.mjs",
-    "check:install": "node ../scripts/check-install.mjs",
-    "check:windows": "node scripts/windows-check.mjs",
     "build:cli": "rm -rf dist && esbuild server/cli.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/server/cli.js --log-level=warning",
-    "prepack": "npm run build:cli",
-    "postpack": "rm -rf dist",
-    "security-review": "node ../scripts/security-review.mjs"
+    "prepack": "npm run build:cli"
   },
   "devDependencies": {
-    "@getpaseo/client": "0.17.3",
-    "@getpaseo/plugin": "0.17.3",
+    "@getpaseo/client": "0.21.1",
+    "@getpaseo/plugin": "0.21.1",
     "@tanstack/react-query": "^5.90.11",
     "@types/node": "^20.9.0",
     "@types/react": "~19.2.0",
@@ -57,7 +48,7 @@
     "react": "19.1.0",
     "react-native": "0.81.5",
     "typescript": "^5.9.3",
-    "zod": "^4.6.7"
+    "zod": "4.4.3"
   },
   "engines": {
     "node": "^22.18.0 || >=23.6.0"

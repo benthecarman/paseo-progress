@@ -28,5 +28,33 @@ export const displaySettings = defineSettings({
   id: "display",
   scope: "host",
   version: 1,
-  schema: z.object({ language: z.enum(LANGUAGE_PREFERENCES).default("system") }),
+  schema: z.object({
+    language: z.enum(LANGUAGE_PREFERENCES).default("system"),
+    showChatFooter: z.boolean().default(true),
+    showWorkspaceBadge: z.boolean().default(true),
+  }),
+});
+
+export const notificationSettings = defineSettings({
+  id: "notifications",
+  scope: "host",
+  version: 1,
+  schema: z.object({
+    onFinish: z.boolean().default(true),
+    onStuck: z.boolean().default(true),
+    onBigQuestion: z.boolean().default(true),
+    onAnyQuestion: z.boolean().default(false),
+  }),
+});
+
+export const httpIngestSettings = defineSettings({
+  id: "http-ingest",
+  scope: "host",
+  version: 1,
+  schema: z.object({
+    enabled: z.boolean().default(true),
+    bind: z.string().default("127.0.0.1"),
+    port: z.number().int().min(0).max(65535).default(6789),
+    publicBaseUrl: z.string().default(""),
+  }),
 });

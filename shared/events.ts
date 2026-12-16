@@ -12,6 +12,41 @@ export const TICKET_STATUSES = ["not_started", "working", "blocked", "done", "sk
 export const ticketStatusSchema = z.enum(TICKET_STATUSES);
 export type TicketStatus = z.infer<typeof ticketStatusSchema>;
 
+const STATUS_ALIASES: Record<string, TicketStatus> = {
+  not_started: "not_started",
+  pending: "not_started",
+  todo: "not_started",
+  queued: "not_started",
+  open: "not_started",
+  working: "working",
+  in_progress: "working",
+  running: "working",
+  active: "working",
+  started: "working",
+  blocked: "blocked",
+  failed: "blocked",
+  error: "blocked",
+  stuck: "blocked",
+  done: "done",
+  complete: "done",
+  completed: "done",
+  finished: "done",
+  passed: "done",
+  skipped: "skipped",
+  skip: "skipped",
+  canceled: "skipped",
+  cancelled: "skipped",
+};
+
+export function normalizeTicketStatus(raw: string): TicketStatus | null {
+  const key = raw.trim().toLowerCase().replace(/[\s-]+/g, "_");
+  return STATUS_ALIASES[key] ?? null;
+}
+
+export const metricValueSchema = z.union([z.number().finite(), z.string().trim().max(120)]);
+export const metricsUpdateSchema = z.record(z.string().trim().min(1).max(40), metricValueSchema);
+export type TicketMetrics = Record<string, string | number>;
+
 const text = z.string().trim().min(1);
 const minutes = z.number().int().positive().max(100_000);
 // `by` is the Paseo agent that wrote the event, absent when run outside Paseo.
@@ -51,13 +86,15 @@ export const eventSchema = z.discriminatedUnion("type", [
     type: z.literal("ticket.add"),
     id: text,
     title: text,
-    estimateMin: minutes,
+    estimateMin: minutes.optional(),
     status: ticketStatusSchema.optional(),
     stage: text.optional(),
     // Another ticket in the run this one can't start until it's done.
     waitsFor: text.optional(),
     // Where the ticket is written up: a spec file or an issue link.
     source: fileLinkSchema.optional(),
+    // Optional JSON/JSONL file path watched by the server for live progress updates.
+    watchFile: text.optional(),
   }),
   z.object({
     ...base,
@@ -73,6 +110,8 @@ export const eventSchema = z.discriminatedUnion("type", [
     waitsFor: z.string().trim().optional(),
     // Empty clears it.
     source: z.union([fileLinkSchema, z.literal("")]).optional(),
+    // Optional status file watched by the server; "" clears it.
+    watchFile: z.string().trim().optional(),
     // How far the ticket's own work is, as a script or agent reports it, in
     // percent. Empty clears it. See PROGRESS_FIELDS.
     progress: z.union([z.number().min(0).max(100), z.literal("")]).optional(),
@@ -80,6 +119,8 @@ export const eventSchema = z.discriminatedUnion("type", [
     eta: z.union([z.iso.datetime(), z.literal("")]).optional(),
     // A line about where the work is, like "Step 26000/36400". Empty clears it.
     detail: z.string().trim().optional(),
+    // Structured key-value metrics (e.g. { loss: 0.31, gpu: "4x B300" }); "" clears a key.
+    metrics: metricsUpdateSchema.optional(),
   }),
   z.object({ ...base, type: z.literal("ticket.remove"), id: text }),
   // A blocker that is not a ticket status, like a failing external service.
@@ -157,7 +198,7 @@ export type ProgressEventType = ProgressEvent["type"];
 // The ticket.update fields a running job reports, maybe every minute. They are
 // no change to the ticket's story, so they stay out of its history, and the
 // file keeps only the latest report (see `compactRepeated` in progress-file.ts).
-export const PROGRESS_FIELDS = ["progress", "eta", "detail"] as const;
+export const PROGRESS_FIELDS = ["progress", "eta", "detail", "metrics"] as const;
 
 type TicketUpdate = Extract<ProgressEvent, { type: "ticket.update" }>;
 

@@ -114,6 +114,7 @@ export type Preview =
   | { kind: "pdf"; bytes: number }
   | { kind: "text"; text: string; bytes: number; truncated: boolean }
   | { kind: "markdown"; markdown: string; bytes: number; truncated: boolean }
+  | { kind: "html"; html: string; bytes: number; truncated: boolean }
   | { kind: "folder"; entries: FolderEntry[]; truncated: boolean }
   | { kind: "outside" };
 
@@ -128,21 +129,25 @@ export async function previewDeliverable(at: DashboardAt, id: string): Promise<P
   if (stats.isDirectory()) return { kind: "folder", ...(await listFolder(realTarget)) };
   const notAFile = new Error(`${path} isn't a file, so it can't be previewed.`);
   if (!stats.isFile()) throw notAFile;
-  // A page opens in Paseo's own preview, in a tab.
   const kind = previewKind(realTarget);
-  if (!kind || kind === "html") throw new Error(`${path} isn't an image, video, PDF or text file, so it can't be previewed.`);
+  if (!kind) throw new Error(`${path} isn't an image, video, PDF, HTML or text file, so it can't be previewed.`);
   const { size } = stats;
   if (isPieced(kind)) {
     if (size > PIECED_LIMIT_BYTES[kind]) throw new Error(tooLarge(path, size));
     return kind === "video" ? { kind, mimeType: videoMimeType(realTarget)!, bytes: size } : { kind, bytes: size };
   }
-  if (kind !== "text" && size > MAX_PREVIEW_BYTES) throw new Error(tooLarge(path, size));
+  if (kind !== "text" && kind !== "html" && size > MAX_PREVIEW_BYTES) throw new Error(tooLarge(path, size));
   const file = await openToRead(realTarget);
   if (!file) throw notAFile;
   try {
-    if (kind !== "text") {
+    if (kind === "image") {
       const data = await file.readFile();
       return { kind, dataUri: `data:${imageMimeType(realTarget)};base64,${data.toString("base64")}`, bytes: size };
+    }
+    if (kind === "html") {
+      const { buffer, bytesRead } = await file.read({ buffer: Buffer.alloc(Math.min(size, MAX_PREVIEW_TEXT_BYTES)), position: 0 });
+      const truncated = size > MAX_PREVIEW_TEXT_BYTES;
+      return { kind: "html", html: previewText(buffer.subarray(0, bytesRead), truncated), bytes: size, truncated };
     }
     // Read only what's shown, so a huge log doesn't load whole.
     const { buffer, bytesRead } = await file.read({ buffer: Buffer.alloc(Math.min(size, MAX_PREVIEW_TEXT_BYTES)), position: 0 });

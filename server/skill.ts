@@ -1,6 +1,7 @@
 import { lstat, readdir, readFile, readlink, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { paseoCommands, PLUGIN_ID } from "./launcher.ts";
 import { removeLinkIn, runCommandLine, runProgram, writeFileIn } from "./system.ts";
 
@@ -143,9 +144,35 @@ export async function skillStatus(paths: string[], skill: string) {
   return { state, targets };
 }
 
-// The server bundle doesn't know its own folder, so ask Paseo, the same way
-// the launcher does.
+// Cache the resolved plugin directory once per process so `progress.skill.status`
+// and `agent.open.before` never spawn repeated `paseo plugin ls` subprocesses.
+let cachedPluginDirectory: Promise<string> | null = null;
+
+async function hasPluginManifest(dir: string): Promise<boolean> {
+  try {
+    const manifest = JSON.parse(await readFile(join(dir, "paseo-plugin.json"), "utf8"));
+    return manifest?.id === PLUGIN_ID;
+  } catch {
+    return false;
+  }
+}
+
 export async function findPluginDirectory(): Promise<string> {
+  if (cachedPluginDirectory) return cachedPluginDirectory;
+  cachedPluginDirectory = resolvePluginDirectory().catch((error) => {
+    cachedPluginDirectory = null;
+    throw error;
+  });
+  return cachedPluginDirectory;
+}
+
+async function resolvePluginDirectory(): Promise<string> {
+  const fromEnv = process.env.PASEO_PROGRESS_PLUGIN_DIR;
+  if (fromEnv && (await hasPluginManifest(fromEnv))) return fromEnv;
+  try {
+    const selfDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+    if (await hasPluginManifest(selfDir)) return selfDir;
+  } catch {}
   for (const cli of paseoCommands()) {
     try {
       const { stdout } = await askPaseo(cli);

@@ -431,9 +431,8 @@ test("bad input fails with a clear message and writes nothing", async (t) => {
   const before = await readFile(join(w.store, "progress.jsonl"), "utf8");
   const cases: Array<[string[], RegExp]> = [
     [["ticket", "add", "--estimate", "10"], /Missing ticket title/],
-    [["ticket", "add", "Two"], /Missing --estimate/],
     [["ticket", "add", "Two", "--estimate", "ninety"], /whole number of minutes/],
-    [["ticket", "update", "T01", "--status", "finished"], /--status must be one of: not_started, working, blocked, done, skipped/],
+    [["ticket", "update", "T01", "--status", "bogus_status"], /--status must be one of: not_started, working, blocked, done, skipped/],
     [["ticket", "update", "T09", "--status", "done"], /No ticket T09 in this run\. Tickets: T01/],
     [["ticket", "update", "T01"], /Nothing to change/],
     [["ticket", "add", "Two", "--estimate", "10", "--colour", "red"], /Unknown option '--colour'/],
@@ -573,14 +572,20 @@ test("the pill check returns only counts, run state and the working tickets' age
   assert.deepEqual(await handleGetAttention(input, context), { configured: false, questions: 0, stuck: 0, run: "closed", agents: [] });
   await w.run("start", "Run");
   await w.run("question", "ask", "Spacing", "Tighter?", "--option", "A=Yes | tighter", "--option", "B=No | as is", "--recommend", "A");
-  assert.deepEqual(await handleGetAttention(input, context), { configured: true, questions: 1, stuck: 0, run: "ticketsLeft", agents: [] }, "no tickets yet");
+  const first = await handleGetAttention(input, context);
+  assert.deepEqual(
+    { configured: first.configured, questions: first.questions, stuck: first.stuck, run: first.run, agents: first.agents },
+    { configured: true, questions: 1, stuck: 0, run: "ticketsLeft", agents: [] },
+    "no tickets yet",
+  );
   await w.run("ticket", "add", "Ticket 01", "--estimate", "10");
   await w.run("ticket", "add", "Ticket 02", "--estimate", "10");
   await w.run("ticket", "update", "T01", "--status", "done");
   assert.equal((await handleGetAttention(input, context)).run, "ticketsLeft", "a ticket still to do");
   await w.run("ticket", "update", "T02", "--status", "skipped");
+  const settled = await handleGetAttention(input, context);
   assert.deepEqual(
-    await handleGetAttention(input, context),
+    { configured: settled.configured, questions: settled.questions, stuck: settled.stuck, run: settled.run, agents: settled.agents },
     { configured: true, questions: 1, stuck: 0, run: "ticketsSettled", agents: [] },
     "every ticket done or skipped, finish not called",
   );
@@ -1928,7 +1933,7 @@ test("image and text deliverables preview, only inside the worktree", async (t) 
   assert.deepEqual(await previewDeliverable(w.dashboardAt, "D2"), { kind: "markdown", markdown: "# Notes", bytes: 7, truncated: false });
   await writeFile(join(w.directory, "shots", "data.bin"), "x");
   await w.run("deliverable", "add", "Data", "shots/data.bin");
-  await assert.rejects(previewDeliverable(w.dashboardAt, "D5"), /isn't an image, video, PDF or text file/);
+  await assert.rejects(previewDeliverable(w.dashboardAt, "D5"), /isn't an image, video, PDF, HTML or text file/);
   await assert.rejects(previewDeliverable(w.dashboardAt, "D3"), /too large to preview/);
   assert.deepEqual(await previewDeliverable(w.dashboardAt, "D4"), { kind: "outside" });
   const longLog = "x".repeat(MAX_PREVIEW_TEXT_BYTES + 10);
@@ -1961,16 +1966,21 @@ test("image and text deliverables preview, only inside the worktree", async (t) 
   assert.equal(imageMimeType("report.html"), null);
 });
 
-test("an HTML report opens in Paseo's own preview, so Progress neither previews it nor hands it to the host", async (t) => {
+test("an HTML report previews inline in HtmlFrame and never opens on the host", async (t) => {
   const w = await screenshotRun(t);
   await mkdir(join(w.directory, "report"), { recursive: true });
   await writeFile(join(w.directory, "report", "index.html"), "<h1>Report</h1>");
   await w.run("deliverable", "add", "Report", "report/index.html");
-  await assert.rejects(previewDeliverable(w.dashboardAt, "D1"), /report\/index\.html isn't an image, video, PDF or text file/);
+  assert.deepEqual(await previewDeliverable(w.dashboardAt, "D1"), {
+    kind: "html",
+    html: "<h1>Report</h1>",
+    bytes: 15,
+    truncated: false,
+  });
   const report = findAttachment((await readProgress(w.dashboardAt)).dashboard, "D1")!;
   assert.equal(attachmentIcon(report), "FileCode");
-  assert.equal(isPage(report), true, "its row links to the file, which Paseo opens in a tab");
-  assert.equal(canPreview(report, { browser: true }), false);
+  assert.equal(isPage(report), true);
+  assert.equal(canPreview(report, { browser: true }), true);
   assert.equal(opensOnHost(report.path!), false, "a page never opens in the host's browser, where its scripts could read the user's files");
   assert.equal(isPage({ ref: "D2", title: "Site", path: "site.html/", kind: "folder" }), false, "a folder named like a page lists its files");
 });

@@ -3,7 +3,7 @@ import test from "node:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { clientHarness } from "../../test-support/client-harness.mjs";
+import { clientHarness } from "../test-support/client-harness.mjs";
 
 const directory = fileURLToPath(new URL("..", import.meta.url));
 
@@ -26,7 +26,11 @@ test("registers the Progress panel and a Command Center item that opens it as a 
     [{ id: "settings", title: "Settings" }],
     "the plugin has a Settings page in Paseo's Settings",
   );
-  assert.equal(h.screens.length, 0, "an HTML deliverable opens in Paseo's own preview, not a screen of Progress's");
+  assert.deepEqual(
+    plain(h.screens.map(({ id, title }) => ({ id, title }))),
+    [{ id: "runs", title: "Progress Runs" }],
+    "Progress registers a host-wide active runs screen",
+  );
   assert.deepEqual(
     plain(h.filePanels.map(({ id, files }) => ({ id, files }))),
     [{ id: "pdf", files: { extensions: ["pdf"] } }],
@@ -38,6 +42,7 @@ test("registers the Progress panel and a Command Center item that opens it as a 
     h.panels.every((panel) => panel.removed) &&
       h.commandItems.every((entry) => entry.removed) &&
       h.settingsScreens.every((entry) => entry.removed) &&
+      h.screens.every((entry) => entry.removed) &&
       h.filePanels.every((entry) => entry.removed),
   );
 });

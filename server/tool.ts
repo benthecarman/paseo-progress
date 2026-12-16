@@ -1,10 +1,15 @@
 import type { AgentToolContext, AgentToolDefinition, AgentToolResult, PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
-import { DELIVERABLE_KINDS, ticketStatusSchema } from "../shared/events.ts";
+import { DELIVERABLE_KINDS, normalizeTicketStatus, TICKET_STATUSES } from "../shared/events.ts";
 import type { ToolsState } from "../shared/rpc.ts";
 import { PROGRESS_TOOL_NAMES, type ProgressToolName } from "../shared/tools.ts";
 import { parseWorkspaceId } from "../shared/workspace.ts";
 import { commandSummary, runCli } from "./cli.ts";
+import type { TicketFileWatcher } from "./file-watcher.ts";
+import type { HttpIngestServer } from "./http-ingest.ts";
+import type { InboxWatcher } from "./inbox.ts";
+import { findRootAsync } from "./paths.ts";
+import { findPluginDirectory } from "./skill.ts";
 
 // defineAgentTool's typing for a tool named by its key in `tools`. Paseo
 // validates the input before execute.
@@ -35,7 +40,13 @@ function commandArgs(command: string, positionals: string[], flags: Flags = {}):
 }
 
 // The command's --help summary, with its flags renamed to this tool's fields.
-const FIELD_FOR_FLAG: Record<string, string> = { estimate: "estimateMinutes", option: "options", file: "files" };
+const FIELD_FOR_FLAG: Record<string, string> = {
+  estimate: "estimateMinutes",
+  option: "options",
+  file: "files",
+  metric: "metrics",
+  "watch-file": "watchFile",
+};
 function toolSummary(command: string): string {
   return commandSummary(command).replace(
     /--([a-z]+(?:-[a-z]+)*)/g,
@@ -70,46 +81,103 @@ function withNote(tool: Tool, note: string): Tool {
 const ticketId = (what: string) => z.string().describe(`${what}, like T03`);
 const estimate = z.number().int().describe("Whole minutes, like 90");
 const ticketSource = z.string().describe("Spec file path or http(s) link where the ticket is written up");
+const watchFileField = z.string().describe('Path to a JSON/JSONL status file written by a script for live updates; "" clears it');
+const statusField = z
+  .string()
+  .refine((value) => normalizeTicketStatus(value) !== null, {
+    message: `Expected one of ${TICKET_STATUSES.join(", ")} (or aliases like pending, in_progress, running, completed, failed)`,
+  })
+  .transform((value) => normalizeTicketStatus(value)!)
+  .describe(`Ticket status: ${TICKET_STATUSES.join(", ")} (also accepts pending, in_progress, running, completed, failed)`);
+const metricsField = z
+  .record(z.string(), z.union([z.number(), z.string()]))
+  .describe('Key-value metrics like { loss: 0.31, gpu: "4x B300", cost: "$12" }; "" clears a key');
+
+const initialTicketInput = z.object({
+  title: z.string().describe('Like "Ticket 01: Export button"'),
+  estimateMinutes: estimate.optional(),
+  status: statusField.optional(),
+  stage: z.string().optional(),
+  waitsFor: ticketId("A ticket this one can't start before").optional(),
+  source: ticketSource.optional(),
+  watchFile: z.string().optional(),
+});
+
+function metricsToFlags(metrics: Record<string, string | number> | undefined): string[] | undefined {
+  if (!metrics) return undefined;
+  const list = Object.entries(metrics).map(([k, v]) => `${k}=${v}`);
+  return list.length ? list : undefined;
+}
 
 // Keyed by name, so the compiler holds this to the shared list.
 const tools: Record<ProgressToolName, Tool> = {
   progress_show: commandTool("Show", "show", z.object({}), () => ["show"]),
-  progress_start: commandTool(
-    "Start run",
-    "start",
-    z.object({
+  progress_start: agentTool({
+    title: "Progress: Start run",
+    description: `Progress dashboard for this worktree in Paseo. ${toolSummary("start")} Optionally pass tickets[] to create all initial tickets in one call.`,
+    input: z.object({
       title: z.string(),
       subtitle: z.string().optional(),
       itemLabel: z.string().optional().describe('What to call each item instead of "Ticket", like Step'),
+      tickets: z.array(initialTicketInput).optional().describe("Optional initial tickets to add immediately after starting the run"),
     }),
-    ({ title, subtitle, itemLabel }) => commandArgs("start", [title], { subtitle, "item-label": itemLabel }),
-  ),
+    async execute({ title, subtitle, itemLabel, tickets }, context) {
+      const started = await run(commandArgs("start", [title], { subtitle, "item-label": itemLabel }), context);
+      if (started.isError || !tickets?.length) return started;
+      const lines = [started.text ?? ""];
+      for (const item of tickets) {
+        const added = await run(
+          commandArgs("ticket add", [item.title], {
+            estimate: item.estimateMinutes,
+            status: item.status,
+            stage: item.stage,
+            "waits-for": item.waitsFor,
+            source: item.source,
+            "watch-file": item.watchFile,
+          }),
+          context,
+        );
+        if (added.text) lines.push(added.text);
+        if (added.isError) return { text: lines.join("\n"), isError: true };
+      }
+      return { text: lines.join("\n"), isError: false };
+    },
+  }),
   progress_ticket_add: commandTool(
     "Add ticket",
     "ticket add",
     z.object({
       title: z.string().describe('Like "Ticket 01: Export button"'),
-      estimateMinutes: estimate,
-      status: ticketStatusSchema.optional(),
+      estimateMinutes: estimate.optional(),
+      status: statusField.optional(),
       stage: z.string().optional().describe("The step in progress when it starts as working, like Build"),
       waitsFor: ticketId("A ticket this one can't start before").optional(),
       source: ticketSource.optional(),
+      watchFile: z.string().optional().describe("Path to a JSON/JSONL status file written by a script for automatic live updates"),
     }),
-    ({ title, estimateMinutes, status, stage, waitsFor, source }) =>
-      commandArgs("ticket add", [title], { estimate: estimateMinutes, status, stage, "waits-for": waitsFor, source }),
+    ({ title, estimateMinutes, status, stage, waitsFor, source, watchFile }) =>
+      commandArgs("ticket add", [title], {
+        estimate: estimateMinutes,
+        status,
+        stage,
+        "waits-for": waitsFor,
+        source,
+        "watch-file": watchFile,
+      }),
   ),
   progress_ticket_update: commandTool(
     "Update ticket",
     "ticket update",
     z.object({
       id: ticketId("The ticket"),
-      status: ticketStatusSchema.optional(),
+      status: statusField.optional(),
       stage: z.string().optional().describe('The step in progress, like Build or Fixes; "" clears it'),
       title: z.string().optional(),
       estimateMinutes: estimate.optional(),
       note: z.string().optional(),
       waitsFor: z.string().optional().describe('A ticket this one can\'t start before, like T02; "" clears it'),
       source: z.string().optional().describe('Spec file path or http(s) link where the ticket is written up; "" clears it'),
+      watchFile: watchFileField.optional(),
       progress: z
         .union([z.number(), z.string()])
         .optional()
@@ -128,9 +196,23 @@ const tools: Record<ProgressToolName, Tool> = {
         .describe(
           'One line about where it is, like "Step 26000/36400"; "" clears it. Only for a job that measures its own progress, like a training run; never estimate one for coding work.',
         ),
+      metrics: metricsField.optional(),
     }),
-    ({ id, status, stage, title, estimateMinutes, note, waitsFor, source, progress, eta, detail }) =>
-      commandArgs("ticket update", [id], { status, stage, title, estimate: estimateMinutes, note, "waits-for": waitsFor, source, progress, eta, detail }),
+    ({ id, status, stage, title, estimateMinutes, note, waitsFor, source, watchFile, progress, eta, detail, metrics }) =>
+      commandArgs("ticket update", [id], {
+        status,
+        stage,
+        title,
+        estimate: estimateMinutes,
+        note,
+        "waits-for": waitsFor,
+        source,
+        "watch-file": watchFile,
+        progress,
+        eta,
+        detail,
+        metric: metricsToFlags(metrics),
+      }),
   ),
   progress_question_ask: withNote(
     commandTool(
@@ -206,7 +288,7 @@ const tools: Record<ProgressToolName, Tool> = {
     title: "Progress",
     description: [
       "Record progress for this worktree on the Progress panel in Paseo. Works like the paseo-progress command:",
-      'pass its arguments as a list, like ["ticket", "add", "Fix login", "--estimate", "30"].',
+      'pass its arguments as a list, like ["ticket", "add", "Fix login"].',
       'Pass ["--help"] to list the commands, or add "--help" after any command for its options.',
     ].join(" "),
     input: z.object({ args: z.array(z.string()).min(1).describe("Arguments for paseo-progress, one per item") }),
@@ -225,31 +307,111 @@ const tools: Record<ProgressToolName, Tool> = {
 
 export const progressTools: AgentToolDefinition[] = PROGRESS_TOOL_NAMES.map((name) => ({ name, ...tools[name] }));
 
-// The tools alone don't say when to use them, and Claude Code shows only their
-// names until an agent loads one, so long jobs often went unrecorded. This
-// note says when, in the agent's own instructions.
 export const PROGRESS_PROMPT = [
-  "The user follows your work on the Progress panel in Paseo; it is how they can tell what you are doing.",
-  "When a job takes more than about five steps or 30 minutes, or makes files for them to look at, keep it there with the progress_* tools:",
-  "progress_start when the job begins, progress_ticker on each new step,",
-  "progress_deliverable_add as each file is made, and progress_finish with a one-line outcome at the end.",
-  "Skip it for answers, lookups and small edits. If you were started for part of a larger job, follow that job's instructions on who keeps the panel.",
+  "The user follows your work on the Progress panel in Paseo.",
+  "For jobs taking >5 steps or >30 minutes, or producing files to review, track them with progress_start (accepts tickets[] in one call), progress_ticker, progress_deliverable_add, and progress_finish.",
+  "For long-running scripts, training, or evals, let the script feed progress directly instead of making repeated tool calls:",
+  '(1) wrap commands with `paseo-progress run --ticket T01 --complete -- <cmd>` or pipe stdout through `paseo-progress pipe --ticket T01` (auto-parses tqdm, %, step X/Y, ETA, metrics, and `PASEO_PROGRESS {...}` JSON lines),',
+  '(2) append JSON lines to `$PASEO_PROGRESS_INBOX` (zero deps),',
+  "(3) set `watchFile` on a ticket so Paseo watches a script's JSON status file, or",
+  "(4) for remote jobs (Modal/SSH), POST JSON to `$PASEO_PROGRESS_URL` with `Authorization: Bearer $PASEO_PROGRESS_TOKEN`.",
+  "Skip Progress for quick answers, lookups, and small edits.",
 ].join(" ");
 
-export function attachProgressTools(server: PluginServerContext): void {
-  server.addHook("agent.open.before", async ({ request }, { paseo }) => ({
-    ...request,
-    tools: [...request.tools, ...progressTools],
-    ...((await getsNote(request, paseo)) ? { appendSystemPrompt: [...(request.appendSystemPrompt ?? []), PROGRESS_PROMPT] } : {}),
-  }));
+export interface ProgressHookDeps {
+  inbox?: InboxWatcher;
+  fileWatcher?: TicketFileWatcher;
+  httpIngest?: HttpIngestServer;
 }
 
-// Helpers hidden from tabs and history-only opens run no job of their own. An
-// agent that won't get the tools (Enable Paseo tools off) can't follow the note.
-// ZCode fails to open with any system prompt, and Paseo 0.21 marks every plugin
-// provider as taking one, so request.capabilities can't tell.
-async function getsNote(request: { background?: boolean; purpose?: string; provider: string }, paseo: PluginHandlerContext["paseo"]): Promise<boolean> {
+async function buildProgressEnv(
+  cwd: string,
+  workspaceId: string | null,
+  agentId: string | null,
+  deps: ProgressHookDeps,
+): Promise<Record<string, string>> {
+  const env: Record<string, string> = {};
+  const pluginDir = await findPluginDirectory().catch(() => null);
+  if (pluginDir) env.PASEO_PROGRESS_PLUGIN_DIR = pluginDir;
+  if (workspaceId) env.PASEO_PROGRESS_WORKSPACE_ID = workspaceId;
+  if (agentId) env.PASEO_PROGRESS_AGENT_ID = agentId;
+
+  const root = await findRootAsync(cwd).catch(() => cwd);
+  const at = { root, workspace: parseWorkspaceId(workspaceId) };
+  if (deps.inbox) {
+    const inboxFile = await deps.inbox.register(at).catch(() => null);
+    if (inboxFile) env.PASEO_PROGRESS_INBOX = inboxFile;
+  }
+  if (deps.fileWatcher) {
+    void deps.fileWatcher.syncWorkspace(at).catch(() => {});
+  }
+  if (deps.httpIngest) {
+    const creds = await deps.httpIngest.credentialsFor(at).catch(() => null);
+    if (creds) {
+      env.PASEO_PROGRESS_URL = creds.url;
+      env.PASEO_PROGRESS_TOKEN = creds.token;
+    }
+  }
+  return env;
+}
+
+export function attachProgressTools(server: PluginServerContext, deps: ProgressHookDeps = {}): () => void {
+  const cleanups: Array<() => void> = [];
+
+  cleanups.push(
+    server.addHook("agent.open.before", async ({ request }, { paseo }) => {
+      const injectedEnv =
+        request.purpose === "interactive"
+          ? await buildProgressEnv(request.cwd, request.workspaceId, request.agentId, deps)
+          : {};
+      const includeNote = await getsNote(request, paseo);
+      return {
+        ...request,
+        env: { ...request.env, ...injectedEnv },
+        tools: [...request.tools, ...progressTools],
+        ...(includeNote ? { appendSystemPrompt: [...(request.appendSystemPrompt ?? []), PROGRESS_PROMPT] } : {}),
+      };
+    }),
+  );
+
+  cleanups.push(
+    server.addHook("terminal.create.before", async ({ request }) => {
+      const injectedEnv = await buildProgressEnv(request.cwd, request.workspaceId, null, deps);
+      if (!Object.keys(injectedEnv).length) return;
+      return {
+        ...request,
+        env: { ...request.env, ...injectedEnv },
+      };
+    }),
+  );
+
+  cleanups.push(
+    server.addHook("command.run.before", async ({ request }) => {
+      const injectedEnv = await buildProgressEnv(request.cwd, request.workspaceId, null, deps);
+      if (!Object.keys(injectedEnv).length) return;
+      return {
+        ...request,
+        env: { ...request.env, ...injectedEnv },
+      };
+    }),
+  );
+
+  return () => {
+    for (const stop of cleanups) stop();
+  };
+}
+
+// Helpers hidden from tabs and history-only opens run no job of their own.
+// Prefer `request.capabilities.tools` directly (zero IPC per agent open) and fall
+// back to `paseo.config.get()` only for older mock/daemon shapes without capabilities.
+async function getsNote(
+  request: { background?: boolean; purpose?: string; provider: string; capabilities?: { tools?: boolean } },
+  paseo: PluginHandlerContext["paseo"],
+): Promise<boolean> {
   if (request.background || request.purpose !== "interactive" || request.provider === "zcode") return false;
+  if (request.capabilities && typeof request.capabilities.tools === "boolean") {
+    return request.capabilities.tools;
+  }
   return (await toolsState(paseo).catch(() => "off")) === "on";
 }
 

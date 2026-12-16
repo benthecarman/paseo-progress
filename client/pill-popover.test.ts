@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import * as React from "react";
-import { clientHarness } from "../../test-support/client-harness.mjs";
+import { clientHarness } from "../test-support/client-harness.mjs";
 
 const directory = fileURLToPath(new URL("..", import.meta.url));
 
@@ -261,7 +261,13 @@ function arrowSize(layout: { compact: boolean; platform: "ios" | "android" | "we
       useEffect: () => {},
     },
     "react-native": { Platform: { OS: "web" }, View: "View", Text: "Text" },
-    "@getpaseo/plugin/client": { useWorkspace: () => "/work", useRpc: () => async () => ({}), useAgent: () => null, useComposers: () => [] },
+    "@getpaseo/plugin/client": {
+      useWorkspace: () => "/work",
+      useRpc: () => async () => ({}),
+      useSubscription: () => ({ status: "live" }),
+      useAgent: () => null,
+      useComposers: () => [],
+    },
     "@tanstack/react-query": {
       useQuery: () => ({ data: { configured: true, root: "/work", dashboard } }),
       useQueryClient: () => ({ getQueryData: () => undefined }),
