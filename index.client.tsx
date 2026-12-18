@@ -22,12 +22,15 @@ export default function contribute(client: PluginClientContext) {
     ? client.addComposerPillItem({
         id: "progress-pill",
         title: "Progress",
+        // Render to the right of Paseo's built-in diff stat pill on Paseo versions that support
+        // composer pill ordering (ignored by older hosts, where web falls back to CSS order).
+        order: 10,
         Component: (props) => (
           <ProgressLanguageProvider>
             <ProgressComposerPill {...props} />
           </ProgressLanguageProvider>
         ),
-      })
+      } as Parameters<typeof client.addComposerPillItem>[0])
     : () => {};
   const panel = progressPanel();
   const stopPanel = client.addWorkspacePanel({

@@ -88,7 +88,7 @@ export function ProgressComposerPill({ workspaceId, agentId, theme, layout, open
           borderWidth: 1,
           borderColor: report.stuck > 0 ? colors.statusDanger : report.questions > 0 ? colors.statusWarning : colors.border,
           backgroundColor: pressed || hovered ? colors.surface2 : colors.surface1,
-          // Place to the right of Paseo's built-in diff stat pill on web/desktop.
+          // Fallback for Paseo hosts without composer pill `order` support (web/desktop only).
           ...(Platform.OS === "web" ? { order: 10 } : {}),
         }) as ViewStyle
       }

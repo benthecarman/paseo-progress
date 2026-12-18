@@ -178,7 +178,13 @@ export function contributePills(client: PluginClientContext, options?: { registe
       }
       const entry = pills.get(agent.id);
       if (!entry) {
-        const pill = client.addComposerPill({ id: "progress-attention", workspaceId, agentId: agent.id, button: buttonFor(workspaceId, mode, label) });
+        const pill = client.addComposerPill({
+          id: "progress-attention",
+          workspaceId,
+          agentId: agent.id,
+          order: 10,
+          button: buttonFor(workspaceId, mode, label),
+        } as Parameters<typeof client.addComposerPill>[0]);
         pills.set(agent.id, { workspaceId, title, label, mode, pill });
       } else if (entry.mode !== mode) {
         entry.pill.update(buttonFor(workspaceId, mode, label));
