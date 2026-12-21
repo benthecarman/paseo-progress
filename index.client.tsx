@@ -1,6 +1,11 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { Platform } from "react-native";
-import { ALL_RUNS_SCREEN_ID, AllRunsScreen, AllRunsSidebarItem } from "./client/all-runs-screen";
+import {
+  ALL_RUNS_SCREEN_ID,
+  AllRunsScreen,
+  AllRunsSidebarFooterIcon,
+  AllRunsSidebarItem,
+} from "./client/all-runs-screen";
 import { ProgressChatFooter } from "./client/chat-footer";
 import { ProgressComposerPill } from "./client/composer-pill";
 import { ProgressPanel } from "./client/panel";
@@ -69,15 +74,26 @@ export default function contribute(client: PluginClientContext) {
     ),
   });
 
-  const stopSidebarItem = client.addSidebarHeaderItem({
-    id: "progress-runs",
-    title: "Progress Runs",
-    Component: (props) => (
-      <ProgressLanguageProvider>
-        <AllRunsSidebarItem {...props} />
-      </ProgressLanguageProvider>
-    ),
-  });
+  const stopSidebarItem =
+    typeof client.addSidebarFooterIcon === "function"
+      ? client.addSidebarFooterIcon({
+          id: "progress-runs",
+          title: "Progress Runs",
+          Component: (props) => (
+            <ProgressLanguageProvider>
+              <AllRunsSidebarFooterIcon {...props} />
+            </ProgressLanguageProvider>
+          ),
+        })
+      : client.addSidebarHeaderItem({
+          id: "progress-runs",
+          title: "Progress Runs",
+          Component: (props) => (
+            <ProgressLanguageProvider>
+              <AllRunsSidebarItem {...props} />
+            </ProgressLanguageProvider>
+          ),
+        });
 
   const stopRunsCommand = client.addCommandCenterItem({
     id: "open-all-progress-runs",

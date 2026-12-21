@@ -115,6 +115,8 @@ export function clientHarness(pluginDirectory, modules = {}, globals = {}) {
   const attachmentSources = [];
   const settingsScreens = [];
   const screens = [];
+  const sidebarHeaderItems = [];
+  const sidebarFooterIcons = [];
   const openedScreens = [];
   const responses = { "time-since.last-reply.list": { lastReplyAt: {} } };
   let nextTimer = 0;
@@ -262,8 +264,19 @@ export function clientHarness(pluginDirectory, modules = {}, globals = {}) {
         entry.removed = true;
       };
     },
-    addSidebarHeaderItem() {
-      return () => {};
+    addSidebarHeaderItem(item) {
+      const entry = { ...item, removed: false };
+      sidebarHeaderItems.push(entry);
+      return () => {
+        entry.removed = true;
+      };
+    },
+    addSidebarFooterIcon(item) {
+      const entry = { ...item, removed: false };
+      sidebarFooterIcons.push(entry);
+      return () => {
+        entry.removed = true;
+      };
     },
     addChatFooterItem() {
       return () => {};
@@ -309,6 +322,8 @@ export function clientHarness(pluginDirectory, modules = {}, globals = {}) {
     attachmentSources,
     settingsScreens,
     screens,
+    sidebarHeaderItems,
+    sidebarFooterIcons,
     openedScreens,
     timers,
     responses,

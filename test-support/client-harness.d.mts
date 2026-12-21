@@ -25,6 +25,8 @@ export function clientHarness(
   attachmentSources: Array<any & { removed: boolean }>;
   settingsScreens: Array<any & { removed: boolean }>;
   screens: Array<any & { removed: boolean }>;
+  sidebarHeaderItems: Array<any & { removed: boolean }>;
+  sidebarFooterIcons: Array<any & { removed: boolean }>;
   openedScreens: any[];
   /** URLs passed to openExternalUrl. */
   opened: string[];

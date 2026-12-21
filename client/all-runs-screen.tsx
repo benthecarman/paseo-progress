@@ -6,26 +6,64 @@ import {
   useRpc,
   useSubscription,
 } from "@getpaseo/plugin/client";
-import { Icon, ScrollView, SidebarRow } from "@getpaseo/plugin/client/ui";
+import {
+  Icon,
+  ScrollView,
+  SidebarFooterIcon,
+  type SidebarFooterIconBadge,
+  SidebarRow,
+} from "@getpaseo/plugin/client/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import React, { useEffect, useState, useSyncExternalStore } from "react";
+import React, { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import { getAllRuns, type RunSummary, subscribeAllRuns } from "../shared/rpc";
-import { getActiveRunsCount, subscribeAttentionStore } from "./attention-store";
+import {
+  getActiveRunsBadgeTone,
+  getActiveRunsCount,
+  subscribeAttentionStore,
+} from "./attention-store";
 import { formatClientAgo, formatClientEta, formatClientPercent } from "./i18n";
 import { useProgressLanguage } from "./language";
 import { raised } from "./surfaces";
 
 export const ALL_RUNS_SCREEN_ID = "runs";
 
+export function AllRunsSidebarFooterIcon({ currentScreen, openScreen }: PluginSidebarItemProps) {
+  const activeCount = useSyncExternalStore(subscribeAttentionStore, getActiveRunsCount);
+  const tone = useSyncExternalStore(subscribeAttentionStore, getActiveRunsBadgeTone);
+  const openRuns = useCallback(() => openScreen({ screenId: ALL_RUNS_SCREEN_ID }), [openScreen]);
+  const badge = useMemo<SidebarFooterIconBadge | undefined>(
+    () =>
+      activeCount > 0
+        ? {
+            text: activeCount > 99 ? "99+" : String(activeCount),
+            tone,
+            accessibilityLabel: activeCount === 1 ? "1 active run" : `${activeCount} active runs`,
+          }
+        : undefined,
+    [activeCount, tone],
+  );
+  return (
+    <SidebarFooterIcon
+      icon="ListChecks"
+      label="Progress Runs"
+      active={currentScreen?.screenId === ALL_RUNS_SCREEN_ID}
+      badge={badge}
+      onPress={openRuns}
+    />
+  );
+}
+
+/** Fallback sidebar header row for Paseo clients older than 0.22.2 without `addSidebarFooterIcon`. */
 export function AllRunsSidebarItem({ currentScreen, openScreen }: PluginSidebarItemProps) {
   const activeCount = useSyncExternalStore(subscribeAttentionStore, getActiveRunsCount);
+  const openRuns = useCallback(() => openScreen({ screenId: ALL_RUNS_SCREEN_ID }), [openScreen]);
   return (
     <SidebarRow
       icon="ListChecks"
       label={activeCount > 0 ? `Progress (${activeCount})` : "Progress"}
       active={currentScreen?.screenId === ALL_RUNS_SCREEN_ID}
-      onPress={() => openScreen({ screenId: ALL_RUNS_SCREEN_ID })}
+      onPress={openRuns}
     />
   );
 }
