@@ -68,14 +68,13 @@ test("falls back to addSidebarHeaderItem when addSidebarFooterIcon is unavailabl
   assert.ok(h.sidebarHeaderItems.every((entry) => entry.removed));
 });
 
-test("AllRunsSidebarFooterIcon renders ListChecks, active-run badge, tone, and opens All Runs", () => {
+test("AllRunsSidebarFooterIcon renders plain ListChecks icon with count in label and opens All Runs", () => {
   const SidebarFooterIcon = Symbol("SidebarFooterIcon");
   const SidebarRow = Symbol("SidebarRow");
   const h = clientHarness(directory, {
     react: {
       ...React,
       useCallback: <T,>(fn: T) => fn,
-      useMemo: <T,>(fn: () => T) => fn(),
       useSyncExternalStore: (_subscribe: unknown, getSnapshot: () => unknown) => getSnapshot(),
     },
     "react-native": { Platform: { OS: "web" }, ActivityIndicator: "ActivityIndicator", Pressable: "Pressable", Text: "Text", View: "View" },
@@ -92,7 +91,7 @@ test("AllRunsSidebarFooterIcon renders ListChecks, active-run badge, tone, and o
   assert.equal(emptyEl.props.icon, "ListChecks");
   assert.equal(emptyEl.props.label, "Progress Runs");
   assert.equal(emptyEl.props.active, false);
-  assert.equal(emptyEl.props.badge, undefined, "badge is omitted when active run count is 0");
+  assert.equal(emptyEl.props.badge, undefined);
   emptyEl.props.onPress();
   assert.deepEqual(plain(opened), [{ screenId: ALL_RUNS_SCREEN_ID }]);
 
@@ -102,21 +101,15 @@ test("AllRunsSidebarFooterIcon renders ListChecks, active-run badge, tone, and o
   assert.equal(fallbackEmpty.props.label, "Progress");
 
   setAttentionReport("w1", { configured: true, questions: 0, stuck: 0, run: "ticketsLeft" });
-  const oneEl = AllRunsSidebarFooterIcon({ currentScreen: { screenId: ALL_RUNS_SCREEN_ID }, openScreen });
-  assert.equal(oneEl.props.active, true);
-  assert.deepEqual(plain(oneEl.props.badge), { text: "1", tone: "accent", accessibilityLabel: "1 active run" });
-
-  setAttentionReport("w2", { configured: true, questions: 2, stuck: 0, run: "ticketsLeft" });
-  const warnEl = AllRunsSidebarFooterIcon({ currentScreen: undefined, openScreen });
-  assert.deepEqual(plain(warnEl.props.badge), { text: "2", tone: "warning", accessibilityLabel: "2 active runs" });
-
-  setAttentionReport("w3", { configured: true, questions: 0, stuck: 1, run: "ticketsLeft" });
-  const dangerEl = AllRunsSidebarFooterIcon({ currentScreen: undefined, openScreen });
-  assert.deepEqual(plain(dangerEl.props.badge), { text: "3", tone: "danger", accessibilityLabel: "3 active runs" });
+  setAttentionReport("w2", { configured: true, questions: 2, stuck: 1, run: "ticketsLeft" });
+  const activeEl = AllRunsSidebarFooterIcon({ currentScreen: { screenId: ALL_RUNS_SCREEN_ID }, openScreen });
+  assert.equal(activeEl.props.active, true);
+  assert.equal(activeEl.props.label, "Progress Runs (2)");
+  assert.equal(activeEl.props.badge, undefined, "never renders a notification-style badge");
 
   const fallbackActive = AllRunsSidebarItem({ currentScreen: { screenId: ALL_RUNS_SCREEN_ID }, openScreen });
   assert.equal(fallbackActive.props.active, true);
-  assert.equal(fallbackActive.props.label, "Progress (3)");
+  assert.equal(fallbackActive.props.label, "Progress (2)");
 
   clearAttentionStore();
 });

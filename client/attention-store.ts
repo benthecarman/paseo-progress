@@ -47,16 +47,6 @@ export function getActiveRunsCount(): number {
   return count;
 }
 
-export function getActiveRunsBadgeTone(): "accent" | "warning" | "danger" {
-  let hasQuestions = false;
-  for (const report of reports.values()) {
-    if (!report.configured) continue;
-    if (report.stuck > 0) return "danger";
-    if (report.questions > 0) hasQuestions = true;
-  }
-  return hasQuestions ? "warning" : "accent";
-}
-
 export function subscribeAttentionStore(listener: Listener): () => void {
   listeners.add(listener);
   return () => {
